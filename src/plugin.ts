@@ -1,0 +1,184 @@
+import streamDeck, { DeviceType, type Device } from "@elgato/streamdeck";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { open, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { Inbox } from "./actions/inbox.js";
+import { SessionSlot } from "./actions/session-slot.js";
+import { DeckManager, PROFILE } from "./deck.js";
+import { DesktopSessions } from "./desktop.js";
+import { DEFAULT_PORT, startServer } from "./server.js";
+import { type Session, SessionStore } from "./sessions.js";
+import { interpretChain, WinHelper } from "./winhelper.js";
+
+streamDeck.logger.setLevel("info");
+const log = (msg: string) => streamDeck.logger.info(msg);
+
+const STATE_FILE = path.join(os.homedir(), ".deckard", "state.json");
+
+const store = new SessionStore();
+const desktop = new DesktopSessions();
+const win = new WinHelper(log);
+
+const decks = new DeckManager({
+	store,
+	log,
+	focus: focusSession,
+	switchProfile: async (deviceId, profile) => {
+		if (deviceId === "virtual") return;
+		await streamDeck.profiles.switchToProfile(deviceId, profile);
+	},
+});
+
+// A simulated panel, always available in the browser simulator.
+for (let i = 0; i < 15; i++) decks.attachSlot("virtual", { columns: 5, rows: 3 }, i, `virtual-${i}`, { setImage() {} });
+
+streamDeck.actions.registerAction(new SessionSlot(decks));
+streamDeck.actions.registerAction(new Inbox(decks));
+
+restoreState();
+store.on("change", debounce(saveState, 1000));
+
+const port = Number(process.env.DECKARD_PORT) || DEFAULT_PORT;
+startServer(store, decks, { enrich, log }, port);
+
+win.warmUp();
+decks.start();
+setInterval(pruneDeadSessions, 15_000).unref();
+setInterval(watchTranscripts, 1000).unref();
+
+/** Learn which process and window a session lives in, and whether the desktop app hosts it. */
+async function enrich(ev: { pid?: number; hook_event_name: string }, s: Session): Promise<void> {
+	const tasks: Promise<void>[] = [];
+	if (!s.agentPid && ev.pid && win.available) {
+		tasks.push(
+			win.chain(ev.pid).then((chain) => {
+				const info = interpretChain(chain);
+				store.update(s.id, info);
+			}),
+		);
+	}
+	const refreshTitle = ev.hook_event_name === "Stop" || ev.hook_event_name === "UserPromptSubmit";
+	tasks.push(
+		desktop.lookup(s.id, refreshTitle).then((d) => {
+			if (d) store.update(s.id, { desktopId: d.desktopId, title: d.title });
+		}),
+	);
+	await Promise.all(tasks);
+}
+
+/** Bring a session to the front: the desktop app via its deep link, anything else via its window. */
+async function focusSession(s: Session): Promise<boolean> {
+	if (!win.available) return false;
+	try {
+		if (s.desktopId) {
+			await win.open(`claude://code/continue?session=${encodeURIComponent(s.desktopId)}`);
+			if (s.hwnd) await win.focus(s.hwnd).catch(() => false);
+			return true;
+		}
+		if (s.hwnd && (await win.focus(s.hwnd))) return true;
+		if (s.agentPid) {
+			const info = interpretChain(await win.chain(s.agentPid));
+			store.update(s.id, info);
+			if (info.hwnd) return await win.focus(info.hwnd);
+		}
+	} catch (e) {
+		log(`focus failed for ${s.id}: ${e}`);
+	}
+	return false;
+}
+
+/** Remove sessions whose Claude Code process has gone (closed terminal, crashed) without a SessionEnd. */
+async function pruneDeadSessions(): Promise<void> {
+	const withPid = store.list().filter((s) => s.agentPid);
+	if (withPid.length === 0 || !win.available) return;
+	try {
+		const alive = await win.alive(withPid.map((s) => s.agentPid!));
+		for (const s of withPid) if (!alive.has(s.agentPid!)) store.remove(s.id);
+	} catch (e) {
+		log(`prune failed: ${e}`);
+	}
+}
+
+/**
+ * A prompt answered on screen leaves its hook waiting (Claude Code ignores its late answer), and no event fires for
+ * a denial. The transcript does move on, though: once a new user/assistant entry appears after the prompt opened,
+ * the deck drops it and releases the hook.
+ */
+const transcriptMarks = new Map<string, number>();
+async function watchTranscripts(): Promise<void> {
+	for (const s of store.list()) {
+		if (!s.transcriptPath) continue;
+		for (const p of s.prompts) {
+			try {
+				const { size } = await stat(s.transcriptPath);
+				const mark = transcriptMarks.get(p.id);
+				if (mark === undefined) {
+					transcriptMarks.set(p.id, size);
+					continue;
+				}
+				if (size <= mark) continue;
+				transcriptMarks.set(p.id, size);
+				if (await appendedConversation(s.transcriptPath, mark, size)) {
+					log(`prompt ${p.id} resolved on screen`);
+					store.cancelPrompt(p.id);
+				}
+			} catch {
+				// Transcript missing (persistence off): rely on hook events only.
+			}
+		}
+	}
+	for (const id of transcriptMarks.keys()) if (!store.list().some((s) => s.prompts.some((p) => p.id === id))) transcriptMarks.delete(id);
+}
+
+async function appendedConversation(file: string, from: number, to: number): Promise<boolean> {
+	const fh = await open(file, "r");
+	try {
+		const len = Math.min(to - from, 1_000_000);
+		const buf = Buffer.alloc(len);
+		await fh.read(buf, 0, len, from);
+		return /"type"\s*:\s*"(user|assistant)"/.test(buf.toString("utf8"));
+	} finally {
+		await fh.close();
+	}
+}
+
+function restoreState(): void {
+	try {
+		const data = JSON.parse(readFileSync(STATE_FILE, "utf8"));
+		if (Array.isArray(data.sessions)) store.restore(data.sessions);
+	} catch {
+		// No saved state yet.
+	}
+}
+
+function saveState(): void {
+	try {
+		mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+		writeFileSync(STATE_FILE, JSON.stringify({ sessions: store.snapshot() }, null, 1));
+	} catch (e) {
+		log(`save failed: ${e}`);
+	}
+}
+
+function debounce(fn: () => void, ms: number): () => void {
+	let t: NodeJS.Timeout | undefined;
+	return () => {
+		clearTimeout(t);
+		t = setTimeout(fn, ms);
+	};
+}
+
+/** Optional: show the Deckard panel on 5x3 decks when the plugin starts (DECKARD_AUTOSWITCH=1). */
+async function showDeckard(device: Device): Promise<void> {
+	if (process.env.DECKARD_AUTOSWITCH !== "1" || device.type !== DeviceType.StreamDeck || !device.isConnected) return;
+	await streamDeck.profiles.switchToProfile(device.id, PROFILE).catch((e) => log(`switch failed: ${e}`));
+}
+
+streamDeck.devices.onDeviceDidConnect((ev) => {
+	const device = streamDeck.devices.getDeviceById(ev.device.id);
+	if (device) void showDeckard(device);
+});
+
+await streamDeck.connect();
+streamDeck.devices.forEach((device) => void showDeckard(device));

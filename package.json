@@ -1,0 +1,35 @@
+{
+  "name": "deckard",
+  "version": "0.1.0",
+  "scripts": {
+    "build": "node scripts/make-profile.mjs && rollup -c",
+    "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart dev.deckard\"",
+    "typecheck": "tsc --noEmit",
+    "link": "streamdeck link dev.deckard.sdPlugin",
+    "restart": "streamdeck restart dev.deckard",
+    "profile": "node scripts/make-profile.mjs",
+    "test": "node --experimental-transform-types --no-warnings --import ./tests/loader.mjs --test tests/*.test.ts"
+  },
+  "author": "",
+  "license": "ISC",
+  "description": "Stream Deck plugin that shows agent sessions and flags the ones needing follow-up",
+  "dependencies": {
+    "@elgato/streamdeck": "^3.0.7"
+  },
+  "devDependencies": {
+    "@elgato/cli": "^1.10.6",
+    "@elgato/utils": "^0.7.1",
+    "@rollup/plugin-commonjs": "^29.0.3",
+    "@rollup/plugin-node-resolve": "^16.0.3",
+    "@rollup/plugin-terser": "^1.0.2",
+    "@rollup/plugin-typescript": "^12.3.1",
+    "@rollup/rollup-win32-x64-msvc": "^4.69.3",
+    "@tsconfig/node24": "^24.0.6",
+    "@types/node": "^26.6.11",
+    "rollup": "^4.69.3",
+    "tslib": "^2.9.1",
+    "typescript": "^5.9.3"
+  },
+  "private": true,
+  "type": "module"
+}

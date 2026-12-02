@@ -1,0 +1,68 @@
+{
+	"Name": "Deckard",
+	"Version": "0.1.0.0",
+	"Author": "Deckard",
+	"Actions": [
+		{
+			"Name": "Inbox",
+			"UUID": "dev.deckard.inbox",
+			"Icon": "imgs/actions/slot/icon",
+			"Tooltip": "How many agent sessions need you. Press to open the Deckard panel.",
+			"Controllers": ["Keypad"],
+			"DisableAutomaticStates": true,
+			"States": [
+				{
+					"Image": "imgs/actions/slot/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Session Slot",
+			"UUID": "dev.deckard.slot",
+			"Icon": "imgs/actions/slot/icon",
+			"Tooltip": "Shows one agent session. Sessions needing attention are placed first. Press to acknowledge.",
+			"Controllers": ["Keypad"],
+			"DisableAutomaticStates": true,
+			"States": [
+				{
+					"Image": "imgs/actions/slot/key",
+					"ShowTitle": false
+				}
+			]
+		}
+	],
+	"Category": "Deckard",
+	"CategoryIcon": "imgs/plugin/category-icon",
+	"CodePath": "bin/plugin.js",
+	"Description": "Shows agent sessions on Stream Deck keys and flags the ones that need follow-up.",
+	"Icon": "imgs/plugin/marketplace",
+	"SDKVersion": 3,
+	"Software": {
+		"MinimumVersion": "7.1"
+	},
+	"OS": [
+		{
+			"Platform": "mac",
+			"MinimumVersion": "12"
+		},
+		{
+			"Platform": "windows",
+			"MinimumVersion": "10"
+		}
+	],
+	"Nodejs": {
+		"Version": "24",
+		"Debug": "enabled"
+	},
+	"Profiles": [
+		{
+			"Name": "profiles/Deckard",
+			"DeviceType": 0,
+			"Readonly": false,
+			"AutoInstall": true,
+			"DontAutoSwitchWhenInstalled": true
+		}
+	],
+	"UUID": "dev.deckard"
+}

@@ -1,0 +1,296 @@
+import { isAnimated, renderInbox, renderKey, type Frame } from "./render.js";
+import type { PromptDecision, Session, SessionStore } from "./sessions.js";
+import { answersFor, buildView, HOME, isStale, soleOpenPrompt, type Cell, type Layout, type Nav } from "./view.js";
+
+/** Something that can show an image: a Stream Deck key, or a simulated one. */
+export interface KeySink {
+	setImage(image: string): Promise<void> | void;
+	showOk?(): Promise<void> | void;
+	showAlert?(): Promise<void> | void;
+}
+
+export type DeckHost = {
+	store: SessionStore;
+	/** Bring a session's window to the front. */
+	focus(session: Session): Promise<boolean>;
+	/** Switch a device to the Deckard profile, or back to the previous one (profile undefined). */
+	switchProfile(deviceId: string, profile?: string): Promise<void>;
+	log(msg: string): void;
+};
+
+export const PROFILE = "profiles/Deckard";
+const LONG_PRESS_MS = 500;
+const TICK_MS = 500;
+
+/** One device's panel: its slot keys, where the user is, and what each key currently shows. */
+export class DeckController {
+	nav: Nav = HOME;
+	readonly #keys = new Map<number, { id: string; sink: KeySink }>();
+	readonly #last = new Map<number, string>();
+	#cells: Cell[] = [];
+
+	constructor(
+		readonly deviceId: string,
+		public layout: Layout,
+		private readonly host: DeckHost,
+	) {}
+
+	get size(): number {
+		return this.layout.columns * this.layout.rows;
+	}
+
+	attach(index: number, id: string, sink: KeySink): void {
+		this.#keys.set(index, { id, sink });
+		this.#last.delete(index);
+	}
+
+	detach(id: string): boolean {
+		for (const [i, k] of this.#keys) {
+			if (k.id === id) {
+				this.#keys.delete(i);
+				this.#last.delete(i);
+			}
+		}
+		return this.#keys.size > 0;
+	}
+
+	indexOf(id: string): number | undefined {
+		for (const [i, k] of this.#keys) if (k.id === id) return i;
+		return undefined;
+	}
+
+	get hasKeys(): boolean {
+		return this.#keys.size > 0;
+	}
+
+	/** Current images (for the simulator). */
+	images(): string[] {
+		return Array.from({ length: this.size }, (_, i) => this.#last.get(i) ?? "");
+	}
+
+	cells(): Cell[] {
+		return this.#cells;
+	}
+
+	render(frame: Frame, force = false): void {
+		const sessions = this.host.store.list();
+		if (isStale(sessions, this.nav)) this.nav = this.nav.view === "prompt" ? this.nav.from : HOME;
+		this.#cells = buildView(sessions, this.nav, this.layout);
+		for (const [i, { sink }] of this.#keys) {
+			const cell = this.#cells[i] ?? { key: { kind: "empty" as const } };
+			if (!force && this.#last.has(i) && !isAnimated(cell.key) && this.#lastModel.get(i) === modelKey(cell)) continue;
+			const image = renderKey(cell.key, frame);
+			this.#lastModel.set(i, modelKey(cell));
+			if (this.#last.get(i) === image) continue;
+			this.#last.set(i, image);
+			void Promise.resolve(sink.setImage(image)).catch((e) => this.host.log(`setImage failed: ${e}`));
+		}
+	}
+
+	readonly #lastModel = new Map<number, string>();
+
+	/** Handle a press on key `index`. Returns false if nothing happened. */
+	async press(index: number, long: boolean): Promise<boolean> {
+		const cell = this.#cells[index];
+		const sink = this.#keys.get(index)?.sink;
+		const press = cell?.press;
+		if (!press) return false;
+		const { store } = this.host;
+
+		switch (press.type) {
+			case "exit":
+				this.nav = HOME;
+				await this.host.switchProfile(this.deviceId);
+				return true;
+			case "back":
+				this.nav = this.nav.view === "prompt" ? this.nav.from : HOME;
+				return true;
+			case "page":
+				if (this.nav.view !== "prompt") this.nav = { ...this.nav, page: press.to };
+				return true;
+			case "group":
+				this.nav = { view: "group", project: press.project, page: 0 };
+				return true;
+			case "session": {
+				const s = store.get(press.id);
+				if (!s) return false;
+				if (!long && s.prompts.length > 0) {
+					this.openPrompt(s, s.prompts[0].id);
+					return true;
+				}
+				store.acknowledge(s.id);
+				const ok = await this.host.focus(s);
+				if (!ok) await sink?.showAlert?.();
+				return ok;
+			}
+			case "screen": {
+				const s = store.get(press.id);
+				if (!s) return false;
+				const ok = await this.host.focus(s);
+				if (!ok) await sink?.showAlert?.();
+				return ok;
+			}
+			case "permission":
+			case "pick":
+			case "submit":
+				return this.#answer(press, sink);
+		}
+	}
+
+	openPrompt(session: Session, promptId: string): void {
+		const from = this.nav.view === "prompt" ? this.nav.from : this.nav;
+		this.nav = { view: "prompt", sessionId: session.id, promptId, step: 0, picks: [], from };
+	}
+
+	async #answer(press: Extract<Cell["press"], { type: "permission" | "pick" | "submit" }>, sink?: KeySink): Promise<boolean> {
+		const nav = this.nav;
+		if (nav.view !== "prompt") return false;
+		const { store } = this.host;
+		const session = store.get(nav.sessionId);
+		const prompt = session?.prompts.find((p) => p.id === nav.promptId);
+		if (!session || !prompt) return false;
+
+		let decision: PromptDecision | undefined;
+		if (press.type === "permission") {
+			decision =
+				press.choice === "deny"
+					? { behavior: "deny", message: "Denied from Stream Deck" }
+					: press.choice === "always"
+						? { behavior: "allow", updatedPermissions: prompt.always?.permissions ?? [] }
+						: { behavior: "allow" };
+		} else {
+			const step = nav.step;
+			const q = prompt.questions[step];
+			const picks = nav.picks.map((p) => [...p]);
+			if (press.type === "pick") {
+				const cur = picks[step] ?? [];
+				picks[step] = q.multiSelect ? (cur.includes(press.label) ? cur.filter((l) => l !== press.label) : [...cur, press.label]) : [press.label];
+				if (q.multiSelect) {
+					this.nav = { ...nav, picks };
+					return true;
+				}
+			} else if (!(picks[step]?.length)) {
+				await sink?.showAlert?.();
+				return false;
+			}
+			if (step < prompt.questions.length - 1) {
+				this.nav = { ...nav, picks, step: step + 1 };
+				return true;
+			}
+			decision = { behavior: "allow", updatedInput: { ...prompt.toolInput, answers: answersFor(prompt, picks) } };
+		}
+
+		store.answer(session.id, prompt.id, decision);
+		this.nav = nav.from;
+		// Another prompt waiting in the same session: go straight to it.
+		const next = store.get(session.id)?.prompts[0];
+		if (next) this.openPrompt(session, next.id);
+		await sink?.showOk?.();
+		return true;
+	}
+}
+
+/** All devices' panels, plus inbox keys and the render loop. */
+export class DeckManager {
+	readonly #decks = new Map<string, DeckController>();
+	readonly #inbox = new Map<string, { deviceId: string; sink: KeySink; last?: string }>();
+	readonly #downAt = new Map<string, number>();
+	#frame: Frame = { blinkOn: true, tick: 0 };
+	#timer: NodeJS.Timeout | undefined;
+
+	constructor(private readonly host: DeckHost) {
+		host.store.on("change", () => this.renderAll());
+	}
+
+	start(): void {
+		this.#timer ??= setInterval(() => {
+			this.#frame = { blinkOn: !this.#frame.blinkOn, tick: this.#frame.tick + 1 };
+			this.renderAll();
+		}, TICK_MS);
+		this.#timer.unref?.();
+	}
+
+	stop(): void {
+		clearInterval(this.#timer);
+		this.#timer = undefined;
+	}
+
+	deck(deviceId: string, layout?: Layout): DeckController {
+		let d = this.#decks.get(deviceId);
+		if (!d) {
+			d = new DeckController(deviceId, layout ?? { columns: 5, rows: 3 }, this.host);
+			this.#decks.set(deviceId, d);
+		} else if (layout) d.layout = layout;
+		return d;
+	}
+
+	decks(): DeckController[] {
+		return [...this.#decks.values()];
+	}
+
+	attachSlot(deviceId: string, layout: Layout, index: number, id: string, sink: KeySink): void {
+		const d = this.deck(deviceId, layout);
+		d.attach(index, id, sink);
+		d.render(this.#frame, true);
+	}
+
+	detach(id: string): void {
+		this.#inbox.delete(id);
+		for (const d of this.#decks.values()) d.detach(id);
+	}
+
+	attachInbox(id: string, deviceId: string, sink: KeySink): void {
+		this.#inbox.set(id, { deviceId, sink });
+		this.#renderInbox(true);
+	}
+
+	keyDown(id: string): void {
+		this.#downAt.set(id, Date.now());
+	}
+
+	/** Key released: act now, so a long press can be told apart from a short one. */
+	async keyUp(id: string): Promise<void> {
+		const long = Date.now() - (this.#downAt.get(id) ?? Date.now()) >= LONG_PRESS_MS;
+		this.#downAt.delete(id);
+
+		const inbox = this.#inbox.get(id);
+		if (inbox) return this.openFromInbox(inbox.deviceId);
+
+		for (const d of this.#decks.values()) {
+			const index = d.indexOf(id);
+			if (index === undefined) continue;
+			await d.press(index, long);
+			d.render(this.#frame);
+			return;
+		}
+	}
+
+	/** Inbox pressed: open the Deckard profile, straight at the prompt if exactly one is open. */
+	async openFromInbox(deviceId: string): Promise<void> {
+		const d = this.deck(deviceId);
+		d.nav = HOME;
+		const only = soleOpenPrompt(this.host.store.list());
+		if (only) d.openPrompt(only.session, only.prompt.id);
+		await this.host.switchProfile(deviceId, PROFILE);
+		d.render(this.#frame, true);
+	}
+
+	renderAll(): void {
+		for (const d of this.#decks.values()) if (d.hasKeys) d.render(this.#frame);
+		this.#renderInbox();
+	}
+
+	#renderInbox(force = false): void {
+		if (this.#inbox.size === 0) return;
+		const image = renderInbox(this.host.store.counts(), this.#frame);
+		for (const k of this.#inbox.values()) {
+			if (!force && k.last === image) continue;
+			k.last = image;
+			void Promise.resolve(k.sink.setImage(image)).catch(() => {});
+		}
+	}
+}
+
+function modelKey(cell: Cell): string {
+	return JSON.stringify(cell.key, (k, v) => (k === "toolInput" || k === "suggestions" ? undefined : v));
+}

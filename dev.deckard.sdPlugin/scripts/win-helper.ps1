@@ -1,0 +1,135 @@
+# Deckard Windows helper. Long-running: reads one JSON request per line on stdin, writes one JSON response per line.
+#   {"id":1,"op":"chain","pid":123}        -> ancestors of pid: [{pid,name,hwnd,title}]
+#   {"id":2,"op":"focus","hwnd":456}       -> {ok}
+#   {"id":3,"op":"alive","pids":[1,2]}     -> [pids still running]
+#   {"id":4,"op":"open","url":"claude://"} -> {ok}   (claude:// URLs only)
+$ErrorActionPreference = 'Stop'
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class DeckardWin {
+    [StructLayout(LayoutKind.Sequential)]
+    struct PBI { public IntPtr ExitStatus; public IntPtr Peb; public IntPtr Affinity; public IntPtr Priority; public IntPtr Pid; public IntPtr ParentPid; }
+
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int cls, ref PBI pbi, int len, out int ret);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long created, out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+
+    delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+
+    const uint QUERY_LIMITED = 0x1000;
+
+    static long Created(int pid) {
+        IntPtr h = OpenProcess(QUERY_LIMITED, false, pid);
+        if (h == IntPtr.Zero) return 0;
+        try { long c, e, k, u; return GetProcessTimes(h, out c, out e, out k, out u) ? c : 0; } finally { CloseHandle(h); }
+    }
+
+    public static int Parent(int pid) {
+        IntPtr h = OpenProcess(QUERY_LIMITED, false, pid);
+        if (h == IntPtr.Zero) return 0;
+        try {
+            PBI pbi = new PBI(); int ret;
+            if (NtQueryInformationProcess(h, 0, ref pbi, Marshal.SizeOf(pbi), out ret) != 0) return 0;
+            int parent = pbi.ParentPid.ToInt32();
+            // A parent that started after the child is a reused pid, not the real parent.
+            long pc = Created(parent), cc = Created(pid);
+            if (pc == 0 || (cc != 0 && pc > cc)) return 0;
+            return parent;
+        } finally { CloseHandle(h); }
+    }
+
+    public static IntPtr WindowOf(int pid) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hwnd, l) => {
+            uint wpid; GetWindowThreadProcessId(hwnd, out wpid);
+            if (wpid == pid && IsWindowVisible(hwnd) && GetWindow(hwnd, 4) == IntPtr.Zero && GetWindowTextLength(hwnd) > 0) { found = hwnd; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static string Title(IntPtr hwnd) {
+        StringBuilder sb = new StringBuilder(512); GetWindowText(hwnd, sb, sb.Capacity); return sb.ToString();
+    }
+
+    public static string Name(int pid) {
+        try { return Process.GetProcessById(pid).ProcessName; } catch { return null; }
+    }
+
+    public static bool Focus(IntPtr hwnd) {
+        if (IsIconic(hwnd)) ShowWindow(hwnd, 9);
+        IntPtr fg = GetForegroundWindow();
+        uint dummy;
+        uint fgThread = GetWindowThreadProcessId(fg, out dummy);
+        uint me = GetCurrentThreadId();
+        bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        if (attached) AttachThreadInput(me, fgThread, false);
+        if (GetForegroundWindow() != hwnd) {
+            // Fallback: a synthetic Alt tap lets a background process take the foreground.
+            keybd_event(0x12, 0, 1, UIntPtr.Zero); keybd_event(0x12, 0, 3, UIntPtr.Zero);
+            SetForegroundWindow(hwnd);
+        }
+        return GetForegroundWindow() == hwnd;
+    }
+}
+'@
+
+function Get-Chain([int]$procId) {
+    $out = New-Object System.Collections.ArrayList
+    $cur = $procId
+    for ($i = 0; $i -lt 16 -and $cur -gt 4; $i++) {
+        $name = [DeckardWin]::Name($cur)
+        if (-not $name) { break }
+        $hwnd = [DeckardWin]::WindowOf($cur)
+        $title = if ($hwnd -ne [IntPtr]::Zero) { [DeckardWin]::Title($hwnd) } else { '' }
+        [void]$out.Add([ordered]@{ pid = $cur; name = $name; hwnd = $hwnd.ToInt64(); title = $title })
+        $cur = [DeckardWin]::Parent($cur)
+    }
+    return , $out.ToArray()
+}
+
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    $req = $null
+    try {
+        $req = $line | ConvertFrom-Json
+        $result = switch ($req.op) {
+            'chain' { Get-Chain ([int]$req.pid) }
+            'focus' { @{ ok = [DeckardWin]::Focus([IntPtr][long]$req.hwnd) } }
+            'alive' { , @($req.pids | Where-Object { [DeckardWin]::Name([int]$_) }) }
+            'open' {
+                if (-not ([string]$req.url).StartsWith('claude://')) { throw 'only claude:// URLs' }
+                Start-Process ([string]$req.url); @{ ok = $true }
+            }
+            'ping' { @{ ok = $true } }
+            default { throw "unknown op $($req.op)" }
+        }
+        $resp = @{ id = $req.id; result = $result }
+    } catch {
+        $resp = @{ id = $(if ($req) { $req.id } else { 0 }); error = "$_" }
+    }
+    [Console]::Out.WriteLine(($resp | ConvertTo-Json -Compress -Depth 6))
+    [Console]::Out.Flush()
+}

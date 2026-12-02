@@ -1,0 +1,11 @@
+{
+	"hooks": {
+		"SessionStart": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
+		"UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
+		"PermissionRequest": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs", "timeout": 600 }] }],
+		"PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
+		"Notification": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
+		"Stop": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
+		"SessionEnd": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }]
+	}
+}
