@@ -82,6 +82,14 @@ async function focusSession(s: Session): Promise<boolean> {
 			if (s.hwnd) await win.focus(s.hwnd).catch(() => false);
 			return true;
 		}
+		// Windows Terminal: the tab of this session (and the right window, as all its windows share one process).
+		if (s.agentPid) {
+			const r = await win.focusTab(s.agentPid).catch((e) => (log(`focusTab failed for ${s.id}: ${e}`), undefined));
+			if (r?.ok) {
+				if (!r.tab) log(`focus: tab of ${s.id} not found, focused its window`);
+				return true;
+			}
+		}
 		if (s.hwnd && (await win.focus(s.hwnd))) return true;
 		if (s.agentPid) {
 			const info = interpretChain(await win.chain(s.agentPid));

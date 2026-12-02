@@ -14,7 +14,10 @@ UX design: [docs/design.md](docs/design.md).
 - **Session key**: press to open its prompt, or its new brief, or (neither) to bring its window to the front and
   mark it seen. Long press (≥ 0.5 s) opens the **session menu**: Brief, Focus, and Answer while a prompt is open.
   - Desktop app sessions open via `claude://code/continue?session=local_…`.
-  - Terminal/editor sessions: the window that owns the Claude Code process is focused (not the terminal tab).
+  - Windows Terminal sessions: its window comes to the front and the session's tab is selected. To find the tab,
+    Deckard briefly (≈0.2 s) sets the tab's title to a marker and restores it. Tabs whose title is fixed
+    (renamed, or `suppressApplicationTitle`) and sessions in a non-focused split pane only get their window focused.
+  - Other terminals and editors: the window that owns the Claude Code process is focused (not its tab).
 - **Prompt view**: Yes / Always / No for permissions (Always only adds allow rules or directories, never switches
   permission mode); one key per option for questions, with descriptions underneath; multi-select toggles, then Send.
   The session key next to Back focuses the session. The on-screen dialog stays live: whichever answers first wins,
@@ -33,7 +36,7 @@ UX design: [docs/design.md](docs/design.md).
   blocked.
 - **Plugin** (`src/`, official `@elgato/streamdeck` SDK v3): session store, view engine (`view.ts`, pure),
   renderer (`render.ts`, SVG), per-device controller (`deck.ts`), HTTP server with a browser simulator
-  (`server.ts`, `simulator.ts`), Windows helper for process tree and window focus
+  (`server.ts`, `simulator.ts`), Windows helper for process tree, window focus and Windows Terminal tabs
   (`dev.deckard.sdPlugin/scripts/win-helper.ps1`), desktop app session lookup (`desktop.ts`), brief runner (`brief.ts`).
 - State is kept in `~/.deckard/state.json`, so sessions survive a Stream Deck restart. Sessions whose Claude Code
   process has exited are removed.

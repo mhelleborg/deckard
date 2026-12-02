@@ -30,6 +30,15 @@ export class WinHelper {
 		return !!(await this.#call<{ ok: boolean }>({ op: "focus", hwnd }))?.ok;
 	}
 
+	/**
+	 * Focus the window of pid's console and, in Windows Terminal, select its tab. ok: the window came to the front;
+	 * tab: the tab was found too. Not ok when pid has no terminal-hosted console (classic console, editor, app).
+	 */
+	async focusTab(pid: number): Promise<{ ok: boolean; tab: boolean }> {
+		const r = await this.#call<{ ok: boolean; tab: boolean }>({ op: "focusTab", pid });
+		return { ok: !!r?.ok, tab: !!r?.tab };
+	}
+
 	async alive(pids: number[]): Promise<Set<number>> {
 		if (pids.length === 0) return new Set();
 		const r = await this.#call<number[] | number>({ op: "alive", pids });

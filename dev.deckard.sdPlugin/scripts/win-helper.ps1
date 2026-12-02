@@ -1,6 +1,7 @@
 # Deckard Windows helper. Long-running: reads one JSON request per line on stdin, writes one JSON response per line.
 #   {"id":1,"op":"chain","pid":123}        -> ancestors of pid: [{pid,name,hwnd,title}]
 #   {"id":2,"op":"focus","hwnd":456}       -> {ok}
+#   {"id":7,"op":"focusTab","pid":123}     -> {ok,tab}  (window, and Windows Terminal tab, of pid's console)
 #   {"id":3,"op":"alive","pids":[1,2]}     -> [pids still running]
 #   {"id":4,"op":"open","url":"claude://"} -> {ok}   (claude:// URLs only)
 #   {"id":5,"op":"openFile","path":"..."} -> {ok}    (.html files in ~/.deckard/briefs only)
@@ -95,8 +96,78 @@ public static class DeckardWin {
         }
         return GetForegroundWindow() == hwnd;
     }
+
+    // Console of another process (a session's Claude Code), to find its Windows Terminal tab by a marker title.
+    [DllImport("kernel32.dll")] static extern bool FreeConsole();
+    [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
+    [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
+    [DllImport("kernel32.dll")] static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetConsoleTitle(StringBuilder s, int n);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool SetConsoleTitle(string s);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder s, int n);
+
+    static string savedTitle;
+    static string marker;
+
+    public static string ClassOf(IntPtr hwnd) {
+        StringBuilder sb = new StringBuilder(256); GetClassName(hwnd, sb, sb.Capacity); return sb.ToString();
+    }
+
+    // Attach to pid's console and put marker in its title. Returns the window that owns the console: for a
+    // Windows Terminal tab (ConPTY) that is the terminal window; for a classic console it is zero.
+    public static IntPtr BeginMark(int pid, string mark) {
+        FreeConsole();
+        if (!AttachConsole(pid)) return IntPtr.Zero;
+        SetConsoleCtrlHandler(IntPtr.Zero, true); // Ctrl+C in that console must not reach this helper.
+        IntPtr owner = GetWindow(GetConsoleWindow(), 4);
+        if (owner == IntPtr.Zero) { FreeConsole(); return IntPtr.Zero; }
+        StringBuilder sb = new StringBuilder(1024); GetConsoleTitle(sb, sb.Capacity);
+        savedTitle = sb.ToString(); marker = mark;
+        SetConsoleTitle(mark);
+        return owner;
+    }
+
+    // Claude Code rewrites the title (spinner) while it works: keep putting the marker back.
+    public static void Remark() { if (marker != null) SetConsoleTitle(marker); }
+
+    public static void EndMark() {
+        if (marker != null) SetConsoleTitle(savedTitle);
+        marker = null; savedTitle = null;
+        FreeConsole();
+    }
 }
 '@
+
+$script:uiaLoaded = $false
+
+# Bring the Windows Terminal tab of a console process to the front: mark its title, find the tab showing the
+# marker, select it, focus its window. {ok, tab}: tab is false when only the window could be focused.
+function Focus-Tab([int]$procId) {
+    $mark = 'deckard-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+    $owner = [DeckardWin]::BeginMark($procId, $mark)
+    if ($owner -eq [IntPtr]::Zero) { return @{ ok = $false; tab = $false } }
+    $tab = $null
+    try {
+        if ([DeckardWin]::ClassOf($owner) -ne 'CASCADIA_HOSTING_WINDOW_CLASS') { return @{ ok = [DeckardWin]::Focus($owner); tab = $false } }
+        if (-not $script:uiaLoaded) { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $script:uiaLoaded = $true }
+        $A = [Windows.Automation.AutomationElement]
+        $cond = New-Object Windows.Automation.AndCondition(
+            (New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)),
+            (New-Object Windows.Automation.PropertyCondition($A::NameProperty, $mark)))
+        $win = $A::FromHandle($owner)
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while ($sw.ElapsedMilliseconds -lt 1200) {
+            $tab = $win.FindFirst([Windows.Automation.TreeScope]::Descendants, $cond)
+            if ($tab) { break }
+            Start-Sleep -Milliseconds 40
+            [DeckardWin]::Remark()
+        }
+    } finally {
+        [DeckardWin]::EndMark()
+    }
+    if ($tab) { $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+    return @{ ok = [DeckardWin]::Focus($owner); tab = [bool]$tab }
+}
 
 function Get-Chain([int]$procId) {
     $out = New-Object System.Collections.ArrayList
@@ -119,6 +190,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $result = switch ($req.op) {
             'chain' { Get-Chain ([int]$req.pid) }
             'focus' { @{ ok = [DeckardWin]::Focus([IntPtr][long]$req.hwnd) } }
+            'focusTab' { Focus-Tab ([int]$req.pid) }
             'alive' { , @($req.pids | Where-Object { [DeckardWin]::Name([int]$_) }) }
             'open' {
                 if (-not ([string]$req.url).StartsWith('claude://')) { throw 'only claude:// URLs' }
