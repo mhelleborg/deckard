@@ -30,6 +30,14 @@ export function renderKey(key: KeyModel, frame: Frame): string {
 			return renderProjectsEntry();
 		case "project":
 			return renderProject(key);
+		case "restore":
+			return renderRestoreEntry();
+		case "past":
+			return renderPast(key);
+		case "filter":
+			return renderFilter(key);
+		case "restoreFolder":
+			return renderRestoreFolder(key);
 		case "diff":
 			return renderDiff();
 		case "context":
@@ -297,14 +305,97 @@ function renderProjectsEntry(): string {
 	);
 }
 
+const INDIGO = { bg: "#1e1b4b", strip: "#818cf8", fg: "#eef2ff", accent: "#a5b4fc" };
+
+/** A circular arrow (resume) centred at cx, cy. */
+function resumeIcon(cx: number, cy: number, r: number, color: string, width: number): string {
+	const a = (deg: number) => [cx + r * Math.cos((deg * Math.PI) / 180), cy + r * Math.sin((deg * Math.PI) / 180)].map((n) => n.toFixed(1));
+	const [sx, sy] = a(-60);
+	const [ex, ey] = a(200);
+	const h = width * 1.6;
+	return (
+		`<path d="M${sx} ${sy} A${r} ${r} 0 1 1 ${ex} ${ey}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/>` +
+		`<path d="M${(Number(sx) - h).toFixed(1)} ${(Number(sy) - h * 0.6).toFixed(1)} L${sx} ${sy} L${(Number(sx) - h * 0.2).toFixed(1)} ${(Number(sy) + h).toFixed(1)}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"/>`
+	);
+}
+
+/** "now", "12m", "3h", "5d" ago. */
+function ago(min: number): string {
+	if (min < 1) return "just now";
+	if (min < 60) return `${min}m ago`;
+	if (min < 48 * 60) return `${Math.floor(min / 60)}h ago`;
+	return `${Math.floor(min / 1440)}d ago`;
+}
+
+/** Home's key next to New session: into the restore view, to resume a past session. */
+function renderRestoreEntry(): string {
+	return svg(
+		rect(INDIGO.bg) +
+			`<rect x="3" y="3" width="138" height="138" rx="14" fill="none" stroke="${INDIGO.strip}" stroke-width="3"/>` +
+			resumeIcon(72, 54, 24, INDIGO.fg, 9) +
+			text("restore", 72, 112, 22, INDIGO.fg, 800) +
+			text("session", 72, 134, 18, INDIGO.accent, 700),
+	);
+}
+
+/** A past session in the restore view: project, title, how long ago. */
+function renderPast(key: Extract<KeyModel, { kind: "past" }>): string {
+	const top = key.worktree ? `${key.project} · ${key.worktree}` : key.project;
+	const lines = wrap(key.title, 12, 3);
+	const size = lines.length > 2 ? 19 : 22;
+	const first = lines.length > 2 ? 60 : 68;
+	return svg(
+		rect(INDIGO.bg) +
+			`<rect width="${S}" height="10" fill="${INDIGO.strip}"/>` +
+			text(ellipsis(top, 12), 10, 35, 16, "#ffffff88", 600, "start") +
+			resumeIcon(124, 29, 8, INDIGO.accent, 3) +
+			lines.map((l, i) => text(l, 72, first + i * (size + 3), size, INDIGO.fg, 700)).join("") +
+			text(ago(key.age), 72, 132, 17, INDIGO.accent, 700),
+	);
+}
+
+/** The restore view's folder filter. */
+function renderFilter(key: Extract<KeyModel, { kind: "filter" }>): string {
+	// A funnel.
+	const funnel = `<path d="M44 20 h56 l-21 25 v19 l-14 8 v-27 z" fill="${key.folder ? INDIGO.strip : "none"}" stroke="${INDIGO.accent}" stroke-width="5" stroke-linejoin="round"/>`;
+	const label = key.folder ?? "all folders";
+	const lines = wrap(label, 12, 2);
+	return svg(
+		rect("#111827") +
+			funnel +
+			lines.map((l, i) => text(l, 72, (lines.length > 1 ? 96 : 104) + i * 22, 20, "#f3f4f6", 800)).join("") +
+			text(`${key.count} past`, 72, 136, 15, INDIGO.accent, 700),
+	);
+}
+
+/** A choice in the restore folder picker. */
+function renderRestoreFolder(key: Extract<KeyModel, { kind: "restoreFolder" }>): string {
+	const { lines, size } = folderName(key.name ?? "All folders", 2);
+	const parent = key.parent ? key.parent.replace(/\\/g, "/").split("/").filter(Boolean).slice(-2).join("/") : "";
+	return svg(
+		rect(key.selected ? "#312e81" : INDIGO.bg) +
+			`<rect width="${S}" height="10" fill="${INDIGO.strip}"/>` +
+			(key.selected ? `<rect x="3" y="3" width="138" height="138" rx="14" fill="none" stroke="${INDIGO.fg}" stroke-width="4"/>` : "") +
+			lines.map((l, i) => text(l, 72, (lines.length > 1 ? 58 : 70) + i * (size + 5), size, INDIGO.fg, 800)).join("") +
+			(parent ? text(ellipsis(parent, 16), 72, 110, 14, INDIGO.accent, 600, "middle", MONO) : "") +
+			text(`${key.count} past`, 72, 134, 16, INDIGO.accent, 700),
+	);
+}
+
+/** A folder name over up to `max` lines, broken at camel humps and punctuation rather than mid-word. */
+function folderName(name: string, max: number): { lines: string[]; size: number } {
+	const size = name.length <= 9 ? 25 : name.length <= 11 ? 21 : 18;
+	// The break points are marked so the inserted spaces can be taken out again.
+	const SOFT = "\u0001";
+	const soft = name.replace(/([a-z0-9])([A-Z])/g, `$1${SOFT} $2`).replace(/([._-])(?=.)/g, `$1${SOFT} `);
+	const perLine = Math.floor(126 / (size * 0.6));
+	const lines = name.length <= perLine ? [name] : wrap(soft, perLine, max).map((l) => l.replaceAll(`${SOFT} `, "").replaceAll(SOFT, ""));
+	return { lines, size };
+}
+
 /** A project folder in the projects view. */
 function renderProject(key: Extract<KeyModel, { kind: "project" }>): string {
-	// Break long names at camel humps and punctuation (marked so the inserted spaces can be taken out again).
-	const size = key.name.length <= 9 ? 25 : key.name.length <= 11 ? 21 : 18;
-	const SOFT = "\u0001";
-	const soft = key.name.replace(/([a-z0-9])([A-Z])/g, `$1${SOFT} $2`).replace(/([._-])(?=.)/g, `$1${SOFT} `);
-	const perLine = Math.floor(126 / (size * 0.6));
-	const lines = key.name.length <= perLine ? [key.name] : wrap(soft, perLine, 3).map((l) => l.replaceAll(`${SOFT} `, "").replaceAll(SOFT, ""));
+	const { lines, size } = folderName(key.name, 3);
 	const parent = key.parent.replace(/\\/g, "/").split("/").filter(Boolean).slice(-2).join("/");
 	return svg(
 		rect("#0f2a2a") +

@@ -4,6 +4,8 @@ import { DeckController, type DeckHost } from "../src/deck.js";
 import { renderKey } from "../src/render.js";
 import { SessionStore } from "../src/sessions.js";
 import type { KnownProject } from "../src/catalog.js";
+import type { PastSession } from "../src/history.js";
+import { projectOf } from "../src/project.js";
 import { buildView, HOME } from "../src/view.js";
 
 const layout = { columns: 5, rows: 3 };
@@ -11,7 +13,9 @@ const start = (s: SessionStore, id: string, cwd = `X:/git/${id}`) => s.apply({ s
 
 const project = (name: string, extra: Partial<KnownProject> = {}): KnownProject => ({ path: `X:/git/${name}`, name, parent: "X:/git", lastUsed: 0, pinned: false, ...extra });
 
-function host(store: SessionStore, projects: KnownProject[] = []) {
+const past = (id: string, cwd: string, title: string, lastUsed: number): PastSession => ({ id, cwd, ...projectOf(cwd), title, lastUsed });
+
+function host(store: SessionStore, projects: KnownProject[] = [], history: PastSession[] = []) {
 	const calls: string[] = [];
 	const h: DeckHost = {
 		store,
@@ -26,12 +30,15 @@ function host(store: SessionStore, projects: KnownProject[] = []) {
 		projects: () => projects,
 		refreshProjects: () => void calls.push("refresh"),
 		launch: async (p) => (calls.push(`launch:${p.name}`), true),
+		history: () => history,
+		refreshHistory: () => void calls.push("refreshHistory"),
+		resume: async (p) => (calls.push(`resume:${p.id}`), true),
 	};
 	return { h, calls };
 }
 
-function deck(store: SessionStore, projects: KnownProject[] = []) {
-	const { h, calls } = host(store, projects);
+function deck(store: SessionStore, projects: KnownProject[] = [], history: PastSession[] = []) {
+	const { h, calls } = host(store, projects, history);
 	const d = new DeckController("dev", layout, h);
 	for (let i = 0; i < 15; i++) d.attach(i, `k${i}`, { setImage() {} });
 	d.render({ blinkOn: true, tick: 0 });
@@ -63,10 +70,11 @@ test("home: pages when even groups overflow", () => {
 	const s = new SessionStore();
 	for (let i = 0; i < 20; i++) start(s, `p${i}`);
 	const cells = buildView(s.list(), HOME, layout);
-	assert.equal(cells[13].key.kind, "page");
+	assert.equal(cells[12].key.kind, "page");
+	assert.equal(cells[13].key.kind, "restore");
 	assert.equal(cells[14].key.kind, "projects");
 	const page2 = buildView(s.list(), { view: "home", page: 1 }, layout);
-	assert.equal(page2[1].key.kind === "session" && page2[1].key.session.id, "p12");
+	assert.equal(page2[1].key.kind === "session" && page2[1].key.session.id, "p11");
 });
 
 test("group view: back + project sessions", async () => {
@@ -301,6 +309,85 @@ test("projects view: a note when there are none, and pages when there are many",
 	const cells = buildView(s.list(), { view: "projects", page: 0 }, layout, Date.now(), many);
 	assert.equal(cells[14].key.kind, "page");
 	assert.equal(cells[13].key.kind === "project" && cells[13].key.name, "p12");
+});
+
+test("restore: next to New session; lists past sessions that are not running, filters by folder, resumes", async () => {
+	const s = new SessionStore();
+	const now = Date.now();
+	const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"];
+	start(s, ids[0], "X:/git/deckard");
+	const history = [
+		past(ids[0], "X:/git/deckard", "running now", now),
+		past(ids[1], "X:/git/deckard/.claude/worktrees/w1", "Fix the hook", now - 3 * 3_600_000),
+		past(ids[2], "X:/git/cards", "Card layout", now - 2 * 86_400_000),
+	];
+	const projects = [project("deckard"), project("cards")];
+	const { d, calls, rerender } = deck(s, projects, history);
+	assert.equal(d.cells()[13].key.kind, "restore");
+	await d.press(13, false);
+	rerender();
+	assert.deepEqual(d.nav, { view: "restore", page: 0 });
+	let cells = d.cells();
+	assert.deepEqual(cells[1].key, { kind: "filter", folder: undefined, count: 2 });
+	assert.deepEqual(
+		cells.slice(2, 4).map((c) => c.key.kind === "past" && [c.key.title, c.key.project, c.key.worktree]),
+		[
+			["Fix the hook", "deckard", "w1"],
+			["Card layout", "cards", undefined],
+		],
+	);
+	assert.equal(cells[4].key.kind, "empty");
+
+	// The filter key opens the folder picker: all, then folders with past sessions (the worktree counts for its repo).
+	await d.press(1, false);
+	rerender();
+	cells = d.cells();
+	assert.deepEqual(
+		cells.slice(1, 4).map((c) => c.key.kind === "restoreFolder" && [c.key.name, c.key.count, c.key.selected]),
+		[
+			[undefined, 2, true],
+			["deckard", 1, false],
+			["cards", 1, false],
+		],
+	);
+	await d.press(3, false);
+	rerender();
+	assert.deepEqual(d.nav, { view: "restore", folder: "X:/git/cards", page: 0 });
+	cells = d.cells();
+	assert.equal(cells[1].key.kind === "filter" && cells[1].key.folder, "cards");
+	assert.equal(cells[2].key.kind === "past" && cells[2].key.title, "Card layout");
+	assert.equal(cells[3].key.kind, "empty");
+
+	// Back from the picker returns to the filtered list; resuming goes home, and a double tap resumes once.
+	await d.press(1, false);
+	rerender();
+	await d.press(0, false);
+	assert.deepEqual(d.nav, { view: "restore", folder: "X:/git/cards", page: 0 });
+	rerender();
+	await d.press(2, false);
+	assert.equal(d.nav.view, "home");
+	d.nav = { view: "restore", folder: "X:/git/cards", page: 0 };
+	rerender();
+	assert.equal(await d.press(2, false), false);
+	assert.deepEqual(calls, ["refreshHistory", "refresh", `resume:${ids[2]}`]);
+
+	// Long press on a folder in the New session view: that folder's past sessions.
+	d.nav = { view: "projects", page: 0 };
+	rerender();
+	await d.press(1, true);
+	assert.deepEqual(d.nav, { view: "restore", folder: "X:/git/deckard", page: 0 });
+	for (const c of d.cells()) assert.match(renderKey(c.key, { blinkOn: true, tick: 0 }), /^data:image\/svg\+xml,/);
+});
+
+test("restore: the filter key stays put while paging; a note when there is nothing", () => {
+	const s = new SessionStore();
+	const empty = buildView(s.list(), { view: "restore", page: 0 }, layout);
+	assert.equal(empty[2].key.kind, "note");
+	const many = Array.from({ length: 20 }, (_, i) => past(`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, "X:/git/a", `t${i}`, 0));
+	const p2 = buildView(s.list(), { view: "restore", page: 1 }, layout, Date.now(), [], many);
+	assert.equal(p2[1].key.kind, "filter");
+	assert.equal(p2[2].key.kind === "past" && p2[2].key.title, "t12");
+	assert.equal(p2[14].key.kind, "page");
 });
 
 test("session menu: what the session is doing, and its context use", () => {

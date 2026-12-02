@@ -24,7 +24,8 @@ count and a dot per session. If even that overflows, a pager key (next to the la
 
 The **last key** is always **New session**: it opens the projects view. Starting a session is a different job
 from watching the running ones, so it lives in its own view instead of mixing folders you could start in with the
-sessions that are running.
+sessions that are running. Next to it, **Restore session** opens the restore view, for the same reason. (Decks with
+fewer than 6 keys have only New session.)
 
 ### Session key
 
@@ -140,4 +141,24 @@ Folders Claude Code has been used in: pinned ones first (`~/.deckard/projects.js
 Each key: folder name, parent path, a teal "+" (this starts something), and how many sessions run there now.
 Press starts `claude` in that folder in a new terminal tab and goes back to Home, where the new session shows up
 with its first hook event. A second press on the same folder within 4 s is ignored, so a double tap does not start
-two sessions.
+two sessions. Long press opens the restore view filtered to that folder.
+
+### Restore view
+
+```
+[ back ][ filter ][ past ][ past ][ past ]
+[ past ] …                       [ pager ]
+```
+
+Past Claude Code sessions that are not running now, most recently used first: the transcripts under
+`~/.claude/projects` (the newest 120; `claude -p` and SDK runs, sessions without a prompt, and temp/app-data folders
+are left out, worktrees are kept). Each key, in indigo with a circular arrow (this brings something back): project
+(and worktree), the session's title (its `/rename` title, else Claude Code's own, else the first prompt), and how
+long ago it was last used. Press resumes it and goes back to Home: `claude --resume <id>` in its folder in a new
+terminal tab, or, for a session the Claude desktop app hosts (not archived), the app's deep link. The same 4 s
+double-tap guard applies.
+
+The **filter** key (next to back, fixed while paging) shows the folder shown ("all folders" or a project name) and
+the count. Press it for the folder picker: **All folders** first, then every project folder with past sessions
+(a worktree counts for its repository) and how many; the current choice is outlined. Picking one returns to the
+restore view with that filter; Back from the picker keeps the filter as it was.

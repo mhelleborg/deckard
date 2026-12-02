@@ -1,5 +1,6 @@
 import type { Brief } from "./brief.js";
 import { isInside, type KnownProject } from "./catalog.js";
+import type { PastSession } from "./history.js";
 import { isStalled, lastActivity, prettyTool, type Prompt, type PromptQuestion, type Session } from "./sessions.js";
 
 /** Where the user is in the Deckard panel. */
@@ -8,6 +9,10 @@ export type Nav =
 	| { view: "group"; project: string; page: number }
 	/** Known project folders, to start a new session in (top level, from the key at the end of Home). */
 	| { view: "projects"; page: number }
+	/** Past sessions to resume, all or those of one project folder (`folder`: its path). Next to New session on Home. */
+	| { view: "restore"; folder?: string; page: number }
+	/** Pick the folder the restore view shows (`folder`: the current filter, to go back to). */
+	| { view: "restoreFolders"; folder?: string; page: number }
 	/** Session menu (long press on a session): focus, brief, answer. */
 	| { view: "session"; sessionId: string; from: ListNav }
 	| { view: "prompt"; sessionId: string; promptId: string; step: number; picks: string[][]; from: Exclude<Nav, { view: "prompt" }> };
@@ -27,6 +32,14 @@ export type KeyModel =
 	| { kind: "projects" }
 	/** A known project folder: press to start a new session there. `live`: sessions running in it now. */
 	| { kind: "project"; name: string; parent: string; live: number; pinned: boolean }
+	/** Home's entry to the restore view. */
+	| { kind: "restore" }
+	/** A past session: press to resume it. `age`: minutes since it was last used. */
+	| { kind: "past"; title: string; project: string; worktree?: string; age: number }
+	/** The restore view's folder filter: the folder shown (undefined: all). Press to pick another. */
+	| { kind: "filter"; folder?: string; count: number }
+	/** A choice in the restore folder picker: a folder with past sessions, or all of them (no name). */
+	| { kind: "restoreFolder"; name?: string; parent?: string; count: number; selected: boolean }
 	/** The session menu's Diff key. */
 	| { kind: "diff" }
 	/** The session menu's Context key: how full the window is, how it got there, how long it will last. */
@@ -71,6 +84,10 @@ export type Press =
 	| { type: "diff"; id: string }
 	| { type: "projects" }
 	| { type: "launch"; path: string }
+	| { type: "restore" }
+	| { type: "resume"; id: string }
+	| { type: "folders" }
+	| { type: "filter"; folder?: string }
 	| { type: "prompt"; id: string };
 
 export type Cell = { key: KeyModel; press?: Press };
@@ -80,7 +97,7 @@ export type Layout = { columns: number; rows: number };
 const EMPTY: Cell = { key: { kind: "empty" } };
 
 /** Lay out the current view over a device's keys (reading order). */
-export function buildView(sessions: Session[], nav: Nav, layout: Layout, now = Date.now(), projects: KnownProject[] = []): Cell[] {
+export function buildView(sessions: Session[], nav: Nav, layout: Layout, now = Date.now(), projects: KnownProject[] = [], history: PastSession[] = []): Cell[] {
 	const size = layout.columns * layout.rows;
 	switch (nav.view) {
 		case "home":
@@ -89,15 +106,19 @@ export function buildView(sessions: Session[], nav: Nav, layout: Layout, now = D
 			return groupView(sessions, nav.project, nav.page, size);
 		case "projects":
 			return projectsView(sessions, projects, nav.page, size);
+		case "restore":
+			return restoreView(sessions, resumable(sessions, history), projects, nav.folder, nav.page, size, now);
+		case "restoreFolders":
+			return restoreFoldersView(sessions, resumable(sessions, history), projects, nav.folder, nav.page, size);
 		case "session": {
 			const session = sessions.find((s) => s.id === nav.sessionId);
-			if (!session) return buildView(sessions, nav.from, layout, now, projects);
+			if (!session) return buildView(sessions, nav.from, layout, now, projects, history);
 			return sessionView(session, layout, now);
 		}
 		case "prompt": {
 			const session = sessions.find((s) => s.id === nav.sessionId);
 			const prompt = session?.prompts.find((p) => p.id === nav.promptId);
-			if (!session || !prompt) return buildView(sessions, nav.from, layout, now, projects);
+			if (!session || !prompt) return buildView(sessions, nav.from, layout, now, projects, history);
 			return promptView(session, prompt, nav, layout, now);
 		}
 	}
@@ -111,7 +132,7 @@ export function isStale(sessions: Session[], nav: Nav): boolean {
 	}
 	if (nav.view === "session") return !sessions.some((s) => s.id === nav.sessionId);
 	if (nav.view === "group") return !sessions.some((s) => s.project === nav.project);
-	if (nav.view === "projects") return false;
+	if (nav.view === "projects" || nav.view === "restore" || nav.view === "restoreFolders") return false;
 	return false;
 }
 
@@ -122,11 +143,13 @@ function counts(sessions: Session[]) {
 	};
 }
 
-/** Home: exit, the sessions, and (last key) the way to start a new one. */
+/** Home: exit, the sessions, and (last keys) the ways to resume a past session and to start a new one. */
 function homeView(sessions: Session[], page: number, size: number): Cell[] {
 	const nav: Cell = { key: { kind: "nav", icon: "exit", ...counts(sessions) }, press: { type: "exit" } };
-	const tail: Cell | undefined = size >= 4 ? { key: { kind: "projects" }, press: { type: "projects" } } : undefined;
-	const capacity = size - 1 - (tail ? 1 : 0);
+	const tail: Cell[] = [];
+	if (size >= 6) tail.push({ key: { kind: "restore" }, press: { type: "restore" } });
+	if (size >= 4) tail.push({ key: { kind: "projects" }, press: { type: "projects" } });
+	const capacity = size - 1 - tail.length;
 	let items: Cell[] = sessions.map(sessionCell);
 
 	if (items.length > capacity) {
@@ -158,8 +181,55 @@ function projectsView(sessions: Session[], projects: KnownProject[], page: numbe
 	return paged(nav, cells, page, size);
 }
 
+/** Past sessions that are not running now (a resumed session keeps its id), most recent first. */
+function resumable(sessions: Session[], history: PastSession[]): PastSession[] {
+	const live = new Set(sessions.map((s) => s.id));
+	return history.filter((p) => !live.has(p.id));
+}
+
+/**
+ * Restore: past sessions, most recent first, all or one project folder's. Key 1 is the folder filter.
+ *   [ back ][ filter ][ past ][ past ][ past ]
+ *   [ past ] …                       [ pager ]
+ */
+function restoreView(sessions: Session[], history: PastSession[], projects: KnownProject[], folder: string | undefined, page: number, size: number, now: number): Cell[] {
+	const nav: Cell = { key: { kind: "nav", icon: "back", ...counts(sessions) }, press: { type: "back" } };
+	const shown = folder ? history.filter((p) => projectFor(p, projects)?.path === folder) : history;
+	const name = folder ? (projects.find((p) => p.path === folder)?.name ?? folder) : undefined;
+	const filter: Cell = { key: { kind: "filter", folder: name, count: shown.length }, press: { type: "folders" } };
+	const cells = shown.map(
+		(p): Cell => ({
+			key: { kind: "past", title: p.title, project: p.project, worktree: p.worktree, age: Math.max(0, Math.floor((now - p.lastUsed) / 60_000)) },
+			press: { type: "resume", id: p.id },
+		}),
+	);
+	if (cells.length === 0) cells.push({ key: { kind: "note", text: folder ? "No past sessions in this folder." : "No past sessions to resume." } });
+	return paged([nav, filter], cells, page, size);
+}
+
+/** Pick what the restore view shows: all past sessions, or one project folder's (those with past sessions, most recent first). */
+function restoreFoldersView(sessions: Session[], history: PastSession[], projects: KnownProject[], folder: string | undefined, page: number, size: number): Cell[] {
+	const nav: Cell = { key: { kind: "nav", icon: "back", ...counts(sessions) }, press: { type: "back" } };
+	const byFolder = new Map<string, { project: KnownProject; count: number }>();
+	for (const p of history) {
+		const home = projectFor(p, projects);
+		if (!home) continue;
+		const entry = byFolder.get(home.path) ?? { project: home, count: 0 };
+		entry.count++;
+		byFolder.set(home.path, entry);
+	}
+	const all: Cell = { key: { kind: "restoreFolder", count: history.length, selected: !folder }, press: { type: "filter" } };
+	const cells = [...byFolder.values()].map(
+		({ project, count }): Cell => ({
+			key: { kind: "restoreFolder", name: project.name, parent: project.parent, count, selected: folder === project.path },
+			press: { type: "filter", folder: project.path },
+		}),
+	);
+	return paged(nav, [all, ...cells], page, size);
+}
+
 /** The project a session belongs to: the deepest known folder holding its cwd, else (worktrees) one with its repo name. */
-export function projectFor(s: Session, projects: KnownProject[]): KnownProject | undefined {
+export function projectFor(s: Pick<Session, "cwd" | "worktree" | "project">, projects: KnownProject[]): KnownProject | undefined {
 	const holding = s.cwd ? projects.filter((p) => isInside(s.cwd!, p.path)).sort((a, b) => b.path.length - a.path.length)[0] : undefined;
 	if (holding && !s.worktree) return holding;
 	return projects.find((p) => p.name === s.project) ?? holding;
@@ -175,9 +245,10 @@ function sessionCell(session: Session): Cell {
 	return { key: { kind: "session", session }, press: { type: "session", id: session.id } };
 }
 
-/** Fill keys after the nav key; when items overflow, a pager key (before the tail key, if any) pages through them. */
-function paged(nav: Cell, items: Cell[], page: number, size: number, tail?: Cell): Cell[] {
-	const capacity = size - 1 - (tail ? 1 : 0);
+/** Fill keys after the head keys (nav first); when items overflow, a pager key (before the tail keys, if any) pages through them. */
+function paged(head: Cell | Cell[], items: Cell[], page: number, size: number, tail: Cell[] = []): Cell[] {
+	const heads = Array.isArray(head) ? head : [head];
+	const capacity = size - heads.length - tail.length;
 	let shown = items;
 	let pager: Cell | undefined;
 	if (items.length > capacity) {
@@ -187,10 +258,10 @@ function paged(nav: Cell, items: Cell[], page: number, size: number, tail?: Cell
 		shown = items.slice(p * per, p * per + per);
 		pager = { key: { kind: "page", page: p, pages }, press: { type: "page", to: (p + 1) % pages } };
 	}
-	const cells = [nav, ...shown];
-	while (cells.length < size - (pager ? 1 : 0) - (tail ? 1 : 0)) cells.push(EMPTY);
+	const cells = [...heads, ...shown];
+	while (cells.length < size - (pager ? 1 : 0) - tail.length) cells.push(EMPTY);
 	if (pager) cells.push(pager);
-	if (tail) cells.push(tail);
+	cells.push(...tail);
 	return cells.slice(0, size);
 }
 

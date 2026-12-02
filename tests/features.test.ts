@@ -132,6 +132,54 @@ test("catalog: launch command (Windows Terminal, console fallback, configured)",
 	assert.deepEqual(launchCommand("X:/my dir", {}, "win32", false)?.args, ["/c", "start", '""', "/D", '"X:/my dir"', "cmd", "/k", "claude"]);
 	assert.deepEqual(launchCommand("/src/x", { launch: ["kitty", "--directory", "{dir}", "claude"] }, "linux", false), { file: "kitty", args: ["--directory", "/src/x", "claude"] });
 	assert.equal(launchCommand("/src/x", {}, "darwin", false), undefined);
+	// Resuming: the extra arguments follow `claude`, or the configured command.
+	const resume = ["--resume", "11111111-1111-4111-8111-111111111111"];
+	assert.deepEqual(launchCommand("X:/a", {}, "win32", true, resume)?.args.slice(-3), ["claude", ...resume]);
+	assert.deepEqual(launchCommand("X:/a", {}, "win32", false, resume)?.args.slice(-3), ["claude", ...resume]);
+	assert.deepEqual(launchCommand("/x", { launch: ["kitty", "{dir}", "claude"] }, "linux", false, resume)?.args, ["/x", "claude", ...resume]);
+});
+
+test("history: transcript title (custom, then Claude's, then first prompt), folder, and nothing for empty sessions", async () => {
+	const { parseTranscript, SessionHistory } = await import("../src/history.js");
+	const line = (o: object) => JSON.stringify(o);
+	const user = (content: unknown, extra = {}) => line({ type: "user", cwd: "X:\\git\\deckard", message: { role: "user", content }, ...extra });
+	const head = [
+		line({ type: "mode", mode: "normal" }),
+		user("<local-command-caveat>x</local-command-caveat>", { isMeta: true }),
+		user("<command-name>/clear</command-name>"),
+		user([{ type: "tool_result", content: "x" }]),
+		user("  Add a restore key\nnext to new session "),
+	].join("\n");
+	assert.deepEqual(parseTranscript(head), { cwd: "X:\\git\\deckard", title: "Add a restore key next to new session" });
+	const titled = head + "\n" + line({ type: "ai-title", aiTitle: "Restore key" });
+	assert.equal(parseTranscript(titled)?.title, "Restore key");
+	// The tail starts mid-line: its first line is dropped; the latest custom title wins.
+	const tail = 'le":"cut"}\n' + line({ type: "custom-title", customTitle: "Mine" }) + "\n" + '{"type":"ai-ti';
+	assert.equal(parseTranscript(titled, tail)?.title, "Mine");
+	assert.equal(parseTranscript(line({ type: "mode" }) + "\n" + user("<command-name>/clear</command-name>")), undefined);
+	assert.equal(parseTranscript(user("Run 0.42", { entrypoint: "sdk-cli" })), undefined);
+	assert.equal(parseTranscript(user("hi", { entrypoint: "cli" }))?.title, "hi");
+
+	const root = mkdtempSync(path.join(os.tmpdir(), "deckard-hist-"));
+	try {
+		const dir = path.join(root, "X--git-deckard");
+		mkdirSync(dir, { recursive: true });
+		const a = "11111111-1111-4111-8111-111111111111";
+		const b = "22222222-2222-4222-8222-222222222222";
+		writeFileSync(path.join(dir, `${a}.jsonl`), titled);
+		writeFileSync(path.join(dir, `${b}.jsonl`), head);
+		writeFileSync(path.join(dir, "not-a-session.jsonl"), head);
+		writeFileSync(path.join(dir, "33333333-3333-4333-8333-333333333333.jsonl"), line({ type: "mode" }));
+		utimesSync(path.join(dir, `${a}.jsonl`), 1000, 1000);
+		const h = new SessionHistory(undefined, root, {});
+		await h.refresh();
+		assert.deepEqual(h.list().map((p) => [p.id, p.title, p.project]), [
+			[b, "Add a restore key next to new session", "deckard"],
+			[a, "Restore key", "deckard"],
+		]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("catalog: reads ~/.claude.json, drops missing and worktree folders, pins and hides from projects.json", async () => {

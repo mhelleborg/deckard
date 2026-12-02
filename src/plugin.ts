@@ -5,10 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { Inbox } from "./actions/inbox.js";
 import { BriefRunner, pruneBriefs } from "./brief.js";
-import { launchSession, ProjectCatalog } from "./catalog.js";
+import { launchSession, ProjectCatalog, resumeSession } from "./catalog.js";
 import { SessionSlot } from "./actions/session-slot.js";
 import { DeckManager, PROFILE } from "./deck.js";
 import { DesktopSessions } from "./desktop.js";
+import { type PastSession, SessionHistory } from "./history.js";
 import { pruneDiffs, removeDiffDir, writeDiffPage } from "./diff.js";
 import { DEFAULT_PORT, startServer } from "./server.js";
 import { type Session, SessionStore } from "./sessions.js";
@@ -25,6 +26,7 @@ const desktop = new DesktopSessions();
 const win = new WinHelper(log);
 const briefs = new BriefRunner({ store, log, open: (file) => win.openFile(file) });
 const catalog = new ProjectCatalog(log);
+const history = new SessionHistory(log);
 
 const decks = new DeckManager({
 	store,
@@ -42,6 +44,9 @@ const decks = new DeckManager({
 	projects: () => catalog.list(),
 	refreshProjects: () => void catalog.refresh().then(() => decks.renderAll()),
 	launch: (project) => launchSession(project, catalog.config, log),
+	history: () => history.list(),
+	refreshHistory: () => void history.refresh().then(() => decks.renderAll()),
+	resume: resumePast,
 });
 
 // A simulated panel, always available in the browser simulator.
@@ -63,6 +68,8 @@ setInterval(watchTranscripts, 1000).unref();
 setInterval(() => void readTranscriptInfo(), 5000).unref();
 void catalog.refresh().then(() => decks.renderAll());
 setInterval(() => void catalog.refresh(), 5 * 60_000).unref();
+void history.refresh().then(() => decks.renderAll());
+setInterval(() => void history.refresh(), 5 * 60_000).unref();
 setInterval(() => void briefs.refreshStale(), 5000).unref();
 // Cleanup of old briefs: at start and every hour.
 const cleanBriefs = () =>
@@ -122,6 +129,17 @@ async function focusSession(s: Session): Promise<boolean> {
 		log(`focus failed for ${s.id}: ${e}`);
 	}
 	return false;
+}
+
+/** Resume a past session: in the desktop app if it hosts it (and it is not archived), else `claude --resume` in a terminal. */
+async function resumePast(past: PastSession): Promise<boolean> {
+	const d = await desktop.lookup(past.id).catch(() => undefined);
+	if (d && !d.archived && win.available) {
+		await win.open(`claude://code/continue?session=${encodeURIComponent(d.desktopId)}`);
+		log(`resumed ${past.id} in the desktop app`);
+		return true;
+	}
+	return resumeSession(past, catalog.config, log);
 }
 
 /** Remove sessions whose Claude Code process has gone (closed terminal, crashed) without a SessionEnd. */

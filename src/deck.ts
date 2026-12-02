@@ -1,5 +1,6 @@
 import type { BriefOutcome } from "./brief.js";
 import type { KnownProject } from "./catalog.js";
+import type { PastSession } from "./history.js";
 import { isAnimated, renderInbox, renderKey, type Frame } from "./render.js";
 import type { PromptDecision, Session, SessionStore } from "./sessions.js";
 import { answersFor, buildView, HOME, isStale, soleOpenPrompt, type Cell, type Layout, type Nav } from "./view.js";
@@ -26,13 +27,18 @@ export type DeckHost = {
 	refreshProjects(): void;
 	/** Start a new Claude Code session in a project folder. */
 	launch(project: KnownProject): Promise<boolean>;
+	/** Past sessions that could be resumed (cached), and a nudge to re-read them. */
+	history(): PastSession[];
+	refreshHistory(): void;
+	/** Resume a past session in a new terminal. */
+	resume(past: PastSession): Promise<boolean>;
 	log(msg: string): void;
 };
 
 export const PROFILE = "profiles/Deckard";
 const LONG_PRESS_MS = 350;
 const TICK_MS = 500;
-/** A second press on the same project within this time does not start a second session. */
+/** A second press on the same project (or past session) within this time does not start a second session. */
 const LAUNCH_GUARD_MS = 4000;
 
 /** One device's panel: its slot keys, where the user is, and what each key currently shows. */
@@ -89,7 +95,7 @@ export class DeckController {
 	render(frame: Frame, force = false): void {
 		const sessions = this.host.store.list();
 		if (isStale(sessions, this.nav)) this.nav = this.nav.view === "prompt" ? this.nav.from : HOME;
-		this.#cells = buildView(sessions, this.nav, this.layout, frame.now ?? Date.now(), this.host.projects());
+		this.#cells = buildView(sessions, this.nav, this.layout, frame.now ?? Date.now(), this.host.projects(), this.host.history());
 		for (const [i, { sink }] of this.#keys) {
 			const cell = this.#cells[i] ?? { key: { kind: "empty" as const } };
 			if (!force && this.#last.has(i) && !isAnimated(cell.key) && this.#lastModel.get(i) === modelKey(cell)) continue;
@@ -117,11 +123,43 @@ export class DeckController {
 				await this.host.switchProfile(this.deviceId);
 				return true;
 			case "back":
-				this.nav = this.nav.view === "prompt" || this.nav.view === "session" ? this.nav.from : HOME;
+				this.nav =
+					this.nav.view === "prompt" || this.nav.view === "session"
+						? this.nav.from
+						: this.nav.view === "restoreFolders"
+							? { view: "restore", folder: this.nav.folder, page: 0 }
+							: HOME;
 				return true;
 			case "page":
-				if (this.nav.view === "home" || this.nav.view === "group" || this.nav.view === "projects") this.nav = { ...this.nav, page: press.to };
+				if (this.nav.view === "home" || this.nav.view === "group" || this.nav.view === "projects" || this.nav.view === "restore" || this.nav.view === "restoreFolders") {
+					this.nav = { ...this.nav, page: press.to };
+				}
 				return true;
+			case "restore":
+				this.host.refreshHistory();
+				this.host.refreshProjects();
+				this.nav = { view: "restore", page: 0 };
+				return true;
+			case "folders":
+				this.nav = { view: "restoreFolders", folder: this.nav.view === "restore" ? this.nav.folder : undefined, page: 0 };
+				return true;
+			case "filter":
+				this.nav = { view: "restore", folder: press.folder, page: 0 };
+				return true;
+			case "resume": {
+				const past = this.host.history().find((p) => p.id === press.id);
+				if (!past) return false;
+				if (!this.#guard(past.id)) return false;
+				const ok = await this.host.resume(past).catch((e) => (this.host.log(`resume failed: ${e}`), false));
+				if (!ok) {
+					await sink?.showAlert?.();
+					return false;
+				}
+				await sink?.showOk?.();
+				// Back to the overview, where the session shows up again with its first hook event.
+				this.nav = HOME;
+				return true;
+			}
 			case "projects":
 				this.host.refreshProjects();
 				this.nav = { view: "projects", page: 0 };
@@ -129,9 +167,13 @@ export class DeckController {
 			case "launch": {
 				const project = this.host.projects().find((p) => p.path === press.path);
 				if (!project) return false;
-				const now = Date.now();
-				if (this.#launched.path === project.path && now - this.#launched.at < LAUNCH_GUARD_MS) return false;
-				this.#launched = { path: project.path, at: now };
+				// Long press: resume one of this folder's past sessions instead.
+				if (long) {
+					this.host.refreshHistory();
+					this.nav = { view: "restore", folder: project.path, page: 0 };
+					return true;
+				}
+				if (!this.#guard(project.path)) return false;
 				const ok = await this.host.launch(project).catch((e) => (this.host.log(`launch failed: ${e}`), false));
 				if (!ok) {
 					await sink?.showAlert?.();
@@ -196,6 +238,14 @@ export class DeckController {
 			case "submit":
 				return this.#answer(press, sink);
 		}
+	}
+
+	/** False when the same thing was launched moments ago (a double tap); otherwise remembers this launch. */
+	#guard(what: string): boolean {
+		const now = Date.now();
+		if (this.#launched.path === what && now - this.#launched.at < LAUNCH_GUARD_MS) return false;
+		this.#launched = { path: what, at: now };
+		return true;
 	}
 
 	/** Brief key: open the brief, or start writing one (long press: write a fresh one). */

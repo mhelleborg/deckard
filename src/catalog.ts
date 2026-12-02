@@ -150,17 +150,18 @@ export function isInside(child: string, dir: string): boolean {
 /**
  * The command that starts a new session in `dir`: the configured one ({dir} replaced), else a new tab in the most
  * recent Windows Terminal window, else a new console window. Undefined when there is no way to start one.
+ * `extra` goes after `claude` (e.g. `--resume <id>`); with a configured command, at its end.
  */
-export function launchCommand(dir: string, config: CatalogConfig = {}, platform = process.platform, hasWt = wtAvailable()): { file: string; args: string[] } | undefined {
+export function launchCommand(dir: string, config: CatalogConfig = {}, platform = process.platform, hasWt = wtAvailable(), extra: string[] = []): { file: string; args: string[] } | undefined {
 	if (config.launch?.length) {
 		const [file, ...args] = config.launch.map((a) => a.replaceAll("{dir}", dir));
-		return { file, args };
+		return { file, args: [...args, ...extra] };
 	}
 	if (platform !== "win32") return undefined;
 	// Windows Terminal treats ";" as a command separator, also inside a path.
-	if (hasWt) return { file: "wt.exe", args: ["-w", "0", "nt", "-d", dir.replaceAll(";", "\\;"), "claude"] };
+	if (hasWt) return { file: "wt.exe", args: ["-w", "0", "nt", "-d", dir.replaceAll(";", "\\;"), "claude", ...extra] };
 	// Passed verbatim (see launchSession): cmd's own quoting, and Windows paths cannot contain quotes.
-	return { file: "cmd.exe", args: ["/c", "start", '""', "/D", `"${dir}"`, "cmd", "/k", "claude"] };
+	return { file: "cmd.exe", args: ["/c", "start", '""', "/D", `"${dir}"`, "cmd", "/k", "claude", ...extra] };
 }
 
 function wtAvailable(): boolean {
@@ -169,22 +170,33 @@ function wtAvailable(): boolean {
 }
 
 /** Start a new Claude Code session in a project folder. */
-export async function launchSession(project: KnownProject, config: CatalogConfig, log: (msg: string) => void): Promise<boolean> {
-	if (!(await isDir(project.path))) return false;
-	const cmd = launchCommand(project.path, config);
+export function launchSession(project: KnownProject, config: CatalogConfig, log: (msg: string) => void): Promise<boolean> {
+	return launchIn(project.path, [], config, log);
+}
+
+/** Resume a past session (`claude --resume <id>`) in the folder it ran in. */
+export function resumeSession(past: { id: string; cwd: string }, config: CatalogConfig, log: (msg: string) => void): Promise<boolean> {
+	// The id ends up on a command line (verbatim for cmd.exe): only a real session id.
+	if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(past.id)) return Promise.resolve(false);
+	return launchIn(past.cwd, ["--resume", past.id], config, log);
+}
+
+async function launchIn(dir: string, extra: string[], config: CatalogConfig, log: (msg: string) => void): Promise<boolean> {
+	if (!(await isDir(dir))) return false;
+	const cmd = launchCommand(dir, config, process.platform, wtAvailable(), extra);
 	if (!cmd) return false;
 	return new Promise((resolve) => {
 		const env: NodeJS.ProcessEnv = { ...process.env };
 		// The plugin may itself have been started from a Claude Code session (development).
 		delete env.CLAUDECODE;
 		delete env.CLAUDE_CODE_ENTRYPOINT;
-		const child = spawn(cmd.file, cmd.args, { cwd: project.path, env, detached: true, stdio: "ignore", windowsVerbatimArguments: cmd.file === "cmd.exe" });
+		const child = spawn(cmd.file, cmd.args, { cwd: dir, env, detached: true, stdio: "ignore", windowsVerbatimArguments: cmd.file === "cmd.exe" });
 		child.once("error", (e) => {
-			log(`launch failed in ${project.path}: ${e.message}`);
+			log(`launch failed in ${dir}: ${e.message}`);
 			resolve(false);
 		});
 		child.once("spawn", () => {
-			log(`launched a session in ${project.path}`);
+			log(`launched ${extra.length ? `claude ${extra.join(" ")}` : "a session"} in ${dir}`);
 			child.unref();
 			resolve(true);
 		});

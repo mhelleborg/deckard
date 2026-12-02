@@ -12,7 +12,7 @@ multiple-choice questions straight from the keys, without hunting for the right 
   Terminal tab, or your editor.
 - **Catch up quickly.** Brief writes a one-page walkthrough of a session (what needs you, what was done, what is
   verified, what's next) without interrupting it. Diff shows its uncommitted changes.
-- **Start new sessions** in any project you have used Claude Code in.
+- **Start new sessions** in any project you have used Claude Code in, or **resume** a past one.
 
 Built for the Stream Deck MK.2 (5x3 keys) on Windows.
 
@@ -75,7 +75,10 @@ more sessions than keys, sessions are grouped into project folders (worktrees co
 - **Hold** a session (about a third of a second): opens its menu with **Brief**, **Focus**, **Diff** and **Context**, plus
   **Answer** while a prompt is open. The bottom row says what the session is doing right now.
 - **New session** (bottom right): pick a project folder to start `claude` there in a new Windows Terminal tab. The
-  number on a folder is how many sessions already run there.
+  number on a folder is how many sessions already run there. Hold a folder to resume one of its past sessions instead.
+- **Restore session** (next to New session): past sessions that are not running, newest first, across all folders.
+  The key after Back filters them by project folder. Press one to resume it (`claude --resume` in a new Windows
+  Terminal tab, or the Claude desktop app for sessions it hosts).
 
 ### Answering prompts
 
@@ -132,7 +135,8 @@ Settings are environment variables read by the plugin. Set them for your user (f
 | `DECKARD_AUTOSWITCH` | off | `1`: switch decks to the Deckard panel when the plugin starts |
 | `DECKARD_PORT` | `47800` | port of the plugin's local server (set `DECKARD_URL` for the hook to match) |
 
-`~/.deckard/projects.json` pins, hides and adds folders in the New session list, and sets the launch command:
+`~/.deckard/projects.json` pins, hides and adds folders in the New session list, and sets the launch command
+(resuming appends `--resume <id>` to it):
 
 ```json
 { "pinned": ["X:/git/deckard"], "hidden": ["X:/old"], "launch": ["wt.exe", "-w", "0", "nt", "-d", "{dir}", "claude"] }
