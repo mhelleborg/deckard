@@ -11,14 +11,19 @@ UX design: [docs/design.md](docs/design.md).
 - **Deckard panel** (bundled profile, 5x3): top-left key exits (Home) or goes back. Sessions keep their key;
   colour shows state: amber blinking = needs you, green + dot = finished, unseen, blue = working, grey = idle.
   When sessions outnumber keys they are grouped into project folders (worktrees count as their repo).
-- **Session key**: press to open its prompt, or (no prompt) to bring its window to the front and mark it seen.
-  Long press (≥ 0.5 s) always brings the window to the front.
+- **Session key**: press to open its prompt, or its new brief, or (neither) to bring its window to the front and
+  mark it seen. Long press (≥ 0.5 s) opens the **session menu**: Brief, Focus, and Answer while a prompt is open.
   - Desktop app sessions open via `claude://code/continue?session=local_…`.
   - Terminal/editor sessions: the window that owns the Claude Code process is focused (not the terminal tab).
 - **Prompt view**: Yes / Always / No for permissions (Always only adds allow rules or directories, never switches
   permission mode); one key per option for questions, with descriptions underneath; multi-select toggles, then Send.
-  **Screen** focuses the session. The on-screen dialog stays live: whichever answers first wins, and a prompt
-  answered on screen disappears from the deck.
+  The session key next to Back focuses the session. The on-screen dialog stays live: whichever answers first wins,
+  and a prompt answered on screen disappears from the deck.
+- **Brief** (session menu, and at the end of the prompt view's answer row): writes an HTML walkthrough of the session:
+  what needs you, the goal, what was done, what is verified, and the plan. A read-only, unsaved fork of the session
+  writes it, so the session keeps working. While it is being written the key spins. When it is ready the key pulses
+  violet, as do the session key and the Inbox, and a press opens it in your browser. Long press writes a fresh one.
+  Briefs are kept in `~/.deckard/briefs` for 14 days.
 
 ## How it works
 
@@ -29,7 +34,7 @@ UX design: [docs/design.md](docs/design.md).
 - **Plugin** (`src/`, official `@elgato/streamdeck` SDK v3): session store, view engine (`view.ts`, pure),
   renderer (`render.ts`, SVG), per-device controller (`deck.ts`), HTTP server with a browser simulator
   (`server.ts`, `simulator.ts`), Windows helper for process tree and window focus
-  (`dev.deckard.sdPlugin/scripts/win-helper.ps1`), desktop app session lookup (`desktop.ts`).
+  (`dev.deckard.sdPlugin/scripts/win-helper.ps1`), desktop app session lookup (`desktop.ts`), brief runner (`brief.ts`).
 - State is kept in `~/.deckard/state.json`, so sessions survive a Stream Deck restart. Sessions whose Claude Code
   process has exited are removed.
 

@@ -4,6 +4,7 @@ import { open, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Inbox } from "./actions/inbox.js";
+import { BriefRunner, pruneBriefs } from "./brief.js";
 import { SessionSlot } from "./actions/session-slot.js";
 import { DeckManager, PROFILE } from "./deck.js";
 import { DesktopSessions } from "./desktop.js";
@@ -19,6 +20,7 @@ const STATE_FILE = path.join(os.homedir(), ".deckard", "state.json");
 const store = new SessionStore();
 const desktop = new DesktopSessions();
 const win = new WinHelper(log);
+const briefs = new BriefRunner({ store, log, open: (file) => win.openFile(file) });
 
 const decks = new DeckManager({
 	store,
@@ -28,6 +30,7 @@ const decks = new DeckManager({
 		if (deviceId === "virtual") return;
 		await streamDeck.profiles.switchToProfile(deviceId, profile);
 	},
+	brief: (session, force) => briefs.request(session, force),
 });
 
 // A simulated panel, always available in the browser simulator.
@@ -46,6 +49,9 @@ win.warmUp();
 decks.start();
 setInterval(pruneDeadSessions, 15_000).unref();
 setInterval(watchTranscripts, 1000).unref();
+setInterval(() => void briefs.refreshStale(), 5000).unref();
+void pruneBriefs();
+process.on("exit", () => briefs.stopAll());
 
 /** Learn which process and window a session lives in, and whether the desktop app hosts it. */
 async function enrich(ev: { pid?: number; hook_event_name: string }, s: Session): Promise<void> {

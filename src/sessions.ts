@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import type { Brief } from "./brief.js";
 import { projectOf } from "./project.js";
 
 /** What a session is doing, as far as the deck is concerned. */
@@ -56,6 +57,8 @@ export type Session = {
 	windowTitle?: string;
 	transcriptPath?: string;
 	prompts: Prompt[];
+	/** Walkthrough written by a fork of the session (see brief.ts). */
+	brief?: Brief;
 };
 
 /** An event as sent by the hook script: the Claude Code hook payload, trimmed. */
@@ -109,7 +112,8 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 				if (s.status !== "working") s.status = "idle";
 				break;
 			case "UserPromptSubmit":
-				if (!s.firstPrompt && ev.prompt) s.firstPrompt = ev.prompt.replace(/\s+/g, " ").trim().slice(0, 80);
+				// Skip machine messages (task notifications, command output): they start with a tag.
+				if (!s.firstPrompt && ev.prompt && !ev.prompt.trimStart().startsWith("<")) s.firstPrompt = ev.prompt.replace(/\s+/g, " ").trim().slice(0, 80);
 				this.#clearPrompts(s);
 				s.status = "working";
 				s.attention = false;
@@ -211,6 +215,13 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 		if (changed) this.emit("change");
 	}
 
+	setBrief(id: string, brief: Brief | undefined): void {
+		const s = this.#sessions.get(id);
+		if (!s) return;
+		s.brief = brief;
+		this.emit("change");
+	}
+
 	remove(id: string): void {
 		const s = this.#sessions.get(id);
 		if (!s) return;
@@ -228,15 +239,16 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 		return this.#sessions.get(id);
 	}
 
-	counts(): { waiting: number; done: number; working: number; total: number; prompts: number } {
-		let waiting = 0, done = 0, working = 0, prompts = 0;
+	counts(): { waiting: number; done: number; working: number; total: number; prompts: number; briefs: number } {
+		let waiting = 0, done = 0, working = 0, prompts = 0, briefs = 0;
 		for (const s of this.#sessions.values()) {
 			if (s.status === "waiting") waiting++;
 			else if (s.status === "done" && s.attention) done++;
 			else if (s.status === "working") working++;
 			prompts += s.prompts.length;
+			if (s.brief?.status === "ready" && !s.brief.seen) briefs++;
 		}
-		return { waiting, done, working, total: this.#sessions.size, prompts };
+		return { waiting, done, working, total: this.#sessions.size, prompts, briefs };
 	}
 
 	/** Serializable state (open prompts are not persisted: their hooks do not survive a restart). */
@@ -247,9 +259,12 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 	restore(sessions: Session[]): void {
 		for (const s of sessions) {
 			if (!s?.id) continue;
+			if (s.firstPrompt?.startsWith("<")) s.firstPrompt = undefined;
 			this.#sessions.set(s.id, {
 				...s,
 				prompts: [],
+				// A brief being written when we went down will never finish; a finished one stays.
+				brief: s.brief?.status === "running" ? undefined : s.brief,
 				// A prompt that was open when we went down is still on screen.
 				message: s.status === "waiting" ? (s.message ?? "Waiting on screen") : s.message,
 			});

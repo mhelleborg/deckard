@@ -1,3 +1,4 @@
+import type { BriefOutcome } from "./brief.js";
 import { isAnimated, renderInbox, renderKey, type Frame } from "./render.js";
 import type { PromptDecision, Session, SessionStore } from "./sessions.js";
 import { answersFor, buildView, HOME, isStale, soleOpenPrompt, type Cell, type Layout, type Nav } from "./view.js";
@@ -15,6 +16,8 @@ export type DeckHost = {
 	focus(session: Session): Promise<boolean>;
 	/** Switch a device to the Deckard profile, or back to the previous one (profile undefined). */
 	switchProfile(deviceId: string, profile?: string): Promise<void>;
+	/** Open the session's brief, or start writing one (force: always write a new one). */
+	brief(session: Session, force: boolean): Promise<BriefOutcome>;
 	log(msg: string): void;
 };
 
@@ -103,10 +106,10 @@ export class DeckController {
 				await this.host.switchProfile(this.deviceId);
 				return true;
 			case "back":
-				this.nav = this.nav.view === "prompt" ? this.nav.from : HOME;
+				this.nav = this.nav.view === "prompt" || this.nav.view === "session" ? this.nav.from : HOME;
 				return true;
 			case "page":
-				if (this.nav.view !== "prompt") this.nav = { ...this.nav, page: press.to };
+				if (this.nav.view === "home" || this.nav.view === "group") this.nav = { ...this.nav, page: press.to };
 				return true;
 			case "group":
 				this.nav = { view: "group", project: press.project, page: 0 };
@@ -114,9 +117,19 @@ export class DeckController {
 			case "session": {
 				const s = store.get(press.id);
 				if (!s) return false;
-				if (!long && s.prompts.length > 0) {
+				// Long press: the session menu (focus, brief, answer).
+				if (long && (this.nav.view === "home" || this.nav.view === "group")) {
+					this.nav = { view: "session", sessionId: s.id, from: this.nav };
+					return true;
+				}
+				if (s.prompts.length > 0) {
 					this.openPrompt(s, s.prompts[0].id);
 					return true;
+				}
+				// A new brief is waiting: the key says so, and pressing it opens the brief.
+				if (s.brief?.status === "ready" && !s.brief.seen) {
+					store.acknowledge(s.id);
+					return this.#brief(s, false, sink);
 				}
 				store.acknowledge(s.id);
 				const ok = await this.host.focus(s);
@@ -130,11 +143,34 @@ export class DeckController {
 				if (!ok) await sink?.showAlert?.();
 				return ok;
 			}
+			case "brief": {
+				const s = store.get(press.id);
+				return s ? this.#brief(s, long, sink) : false;
+			}
+			case "prompt": {
+				const s = store.get(press.id);
+				if (!s?.prompts[0]) return false;
+				this.openPrompt(s, s.prompts[0].id);
+				return true;
+			}
 			case "permission":
 			case "pick":
 			case "submit":
 				return this.#answer(press, sink);
 		}
+	}
+
+	/** Brief key: open the brief, or start writing one (long press: write a fresh one). */
+	async #brief(s: Session, force: boolean, sink?: KeySink): Promise<boolean> {
+		const outcome = await this.host.brief(s, force).catch((e) => {
+			this.host.log(`brief failed: ${e}`);
+			return "unavailable" as const;
+		});
+		if (outcome === "busy" || outcome === "unavailable") {
+			await sink?.showAlert?.();
+			return false;
+		}
+		return true;
 	}
 
 	openPrompt(session: Session, promptId: string): void {
@@ -265,11 +301,21 @@ export class DeckManager {
 		}
 	}
 
-	/** Inbox pressed: open the Deckard profile, straight at the prompt if exactly one is open. */
+	/**
+	 * Inbox pressed: open the Deckard profile, straight at the prompt if exactly one is open. With no prompts and
+	 * exactly one new brief, open the brief instead and stay on the current profile.
+	 */
 	async openFromInbox(deviceId: string): Promise<void> {
+		const sessions = this.host.store.list();
+		const briefs = sessions.filter((s) => s.brief?.status === "ready" && !s.brief.seen);
+		if (briefs.length === 1 && !sessions.some((s) => s.prompts.length > 0)) {
+			this.host.store.acknowledge(briefs[0].id);
+			await this.host.brief(briefs[0], false);
+			return;
+		}
 		const d = this.deck(deviceId);
 		d.nav = HOME;
-		const only = soleOpenPrompt(this.host.store.list());
+		const only = soleOpenPrompt(sessions);
 		if (only) d.openPrompt(only.session, only.prompt.id);
 		await this.host.switchProfile(deviceId, PROFILE);
 		d.render(this.#frame, true);

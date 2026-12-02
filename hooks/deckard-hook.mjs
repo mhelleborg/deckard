@@ -6,7 +6,7 @@
 // - Everything else: fire and forget.
 //
 // Never blocks or fails the agent: if the plugin is not running, it exits 0 at once with no output.
-// Env: DECKARD_URL (default http://127.0.0.1:47800)
+// Env: DECKARD_URL (default http://127.0.0.1:47800), DECKARD_HOOK=off to do nothing
 import { createHash } from "node:crypto";
 
 const base = process.env.DECKARD_URL ?? "http://127.0.0.1:47800";
@@ -16,6 +16,8 @@ let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (c) => (input += c));
 process.stdin.on("end", () => main().finally(() => process.exit(0)));
+// Brief forks run with DECKARD_HOOK=off: they are not sessions the deck should show.
+if (process.env.DECKARD_HOOK === "off") process.exit(0);
 
 async function main() {
 	let p;

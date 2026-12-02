@@ -40,6 +40,11 @@ export class WinHelper {
 		await this.#call({ op: "open", url });
 	}
 
+	/** Open a brief (an .html file in ~/.deckard/briefs) with the default browser. */
+	async openFile(file: string): Promise<void> {
+		await this.#call({ op: "openFile", path: file });
+	}
+
 	/** Start the helper now so the first real call is fast. */
 	warmUp(): void {
 		if (this.available) this.#call({ op: "ping" }).catch(() => {});

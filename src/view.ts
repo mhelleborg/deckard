@@ -1,10 +1,16 @@
+import type { Brief } from "./brief.js";
 import type { Prompt, PromptQuestion, Session } from "./sessions.js";
 
 /** Where the user is in the Deckard panel. */
 export type Nav =
 	| { view: "home"; page: number }
 	| { view: "group"; project: string; page: number }
+	/** Session menu (long press on a session): focus, brief, answer. */
+	| { view: "session"; sessionId: string; from: ListNav }
 	| { view: "prompt"; sessionId: string; promptId: string; step: number; picks: string[][]; from: Exclude<Nav, { view: "prompt" }> };
+
+/** The views that list sessions. */
+export type ListNav = Extract<Nav, { view: "home" | "group" }>;
 
 export const HOME: Nav = { view: "home", page: 0 };
 
@@ -13,7 +19,7 @@ export type Tone = "idle" | "working" | "waiting" | "done" | "allow" | "deny" | 
 /** What a key shows. Rendering lives in render.ts. */
 export type KeyModel =
 	| { kind: "empty" }
-	| { kind: "session"; session: Session; inGroup?: boolean }
+	| { kind: "session"; session: Session; inGroup?: boolean; hint?: "screen" }
 	| { kind: "group"; project: string; sessions: Session[] }
 	| { kind: "nav"; icon: "exit" | "back"; waiting: number; done: number }
 	| { kind: "page"; page: number; pages: number }
@@ -22,7 +28,19 @@ export type KeyModel =
 	| { kind: "option"; label: string; sub?: string; index: number; tone: Tone; selected?: boolean; multi?: boolean }
 	| { kind: "note"; text: string }
 	| { kind: "screen" }
-	| { kind: "submit"; enabled: boolean; label: string };
+	| { kind: "submit"; enabled: boolean; label: string }
+	/** The Brief key: write or open a walkthrough of the session. Lights up when a new one is ready. */
+	| { kind: "brief"; state: BriefKeyState; elapsed: number; age: number };
+
+/** none: never written · running: being written · ready: new, unread · open: read, current · stale: read, session moved on · failed */
+export type BriefKeyState = "none" | "running" | "ready" | "open" | "stale" | "failed";
+
+export function briefState(b?: Brief): BriefKeyState {
+	if (!b) return "none";
+	if (b.status !== "ready") return b.status;
+	if (!b.seen) return "ready";
+	return b.stale ? "stale" : "open";
+}
 
 /** What pressing a key does. */
 export type Press =
@@ -34,7 +52,9 @@ export type Press =
 	| { type: "permission"; choice: "allow" | "always" | "deny" }
 	| { type: "pick"; question: number; label: string }
 	| { type: "submit" }
-	| { type: "screen"; id: string };
+	| { type: "screen"; id: string }
+	| { type: "brief"; id: string }
+	| { type: "prompt"; id: string };
 
 export type Cell = { key: KeyModel; press?: Press };
 
@@ -43,18 +63,23 @@ export type Layout = { columns: number; rows: number };
 const EMPTY: Cell = { key: { kind: "empty" } };
 
 /** Lay out the current view over a device's keys (reading order). */
-export function buildView(sessions: Session[], nav: Nav, layout: Layout): Cell[] {
+export function buildView(sessions: Session[], nav: Nav, layout: Layout, now = Date.now()): Cell[] {
 	const size = layout.columns * layout.rows;
 	switch (nav.view) {
 		case "home":
 			return homeView(sessions, nav.page, size);
 		case "group":
 			return groupView(sessions, nav.project, nav.page, size);
+		case "session": {
+			const session = sessions.find((s) => s.id === nav.sessionId);
+			if (!session) return buildView(sessions, nav.from, layout, now);
+			return sessionView(session, layout, now);
+		}
 		case "prompt": {
 			const session = sessions.find((s) => s.id === nav.sessionId);
 			const prompt = session?.prompts.find((p) => p.id === nav.promptId);
-			if (!session || !prompt) return buildView(sessions, nav.from, layout);
-			return promptView(session, prompt, nav, layout);
+			if (!session || !prompt) return buildView(sessions, nav.from, layout, now);
+			return promptView(session, prompt, nav, layout, now);
 		}
 	}
 }
@@ -65,6 +90,7 @@ export function isStale(sessions: Session[], nav: Nav): boolean {
 		const s = sessions.find((x) => x.id === nav.sessionId);
 		return !s?.prompts.some((p) => p.id === nav.promptId);
 	}
+	if (nav.view === "session") return !sessions.some((s) => s.id === nav.sessionId);
 	if (nav.view === "group") return !sessions.some((s) => s.project === nav.project);
 	return false;
 }
@@ -120,29 +146,79 @@ function paged(nav: Cell, items: Cell[], page: number, size: number): Cell[] {
 	return cells.slice(0, size);
 }
 
-function promptView(session: Session, prompt: Prompt, nav: Extract<Nav, { view: "prompt" }>, layout: Layout): Cell[] {
+/** A blank grid with helpers to place keys and banners. */
+function grid(layout: Layout) {
 	const { columns, rows } = layout;
-	const size = columns * rows;
-	const cells: Cell[] = Array.from({ length: size }, () => EMPTY);
+	const cells: Cell[] = Array.from({ length: columns * rows }, () => EMPTY);
 	const at = (row: number, col: number, cell: Cell) => {
 		if (row < rows && col < columns) cells[row * columns + col] = cell;
 	};
 	const banner = (row: number, fromCol: number, toCol: number, id: string, text: string, tone: Tone, heading?: string, corner?: string, mono = false) => {
-		const bannerRows = 1;
 		const slices = toCol - fromCol + 1;
-		for (let r = 0; r < bannerRows; r++) {
-			for (let c = fromCol; c <= toCol; c++) {
-				at(row + r, c, {
-					key: { kind: "banner", id, heading, corner, text, slice: r * slices + (c - fromCol), slices, rows: bannerRows, tone, mono },
-				});
-			}
+		for (let c = fromCol; c <= toCol; c++) {
+			at(row, c, { key: { kind: "banner", id, heading, corner, text, slice: c - fromCol, slices, rows: 1, tone, mono } });
 		}
 	};
+	return { cells, at, banner, last: columns - 1 };
+}
+
+export function briefCell(session: Session, now: number): Cell {
+	const b = session.brief;
+	return {
+		key: {
+			kind: "brief",
+			state: briefState(b),
+			elapsed: b?.status === "running" ? Math.max(0, Math.floor((now - b.startedAt) / 1000)) : 0,
+			age: b?.finishedAt ? Math.max(0, Math.floor((now - b.finishedAt) / 60_000)) : 0,
+		},
+		press: { type: "brief", id: session.id },
+	};
+}
+
+/**
+ * Session menu:
+ *   [ back ][ session ][ ====== title banner ====== ]
+ *   [ brief][  focus  ][ answer ]
+ *   [ ============ folder / last message =========== ]
+ */
+function sessionView(session: Session, layout: Layout, now: number): Cell[] {
+	const { cells, at, banner, last } = grid(layout);
+	const label = session.title ?? session.firstPrompt ?? session.worktree ?? session.project;
+	const status = session.prompts[0] ? (session.prompts[0].kind === "question" ? "question" : "permission") : session.status === "waiting" ? "needs you" : session.status;
+	at(0, 0, { key: { kind: "nav", icon: "back", waiting: 0, done: 0 }, press: { type: "back" } });
+	at(0, 1, { key: { kind: "session", session, hint: "screen" }, press: { type: "screen", id: session.id } });
+	banner(0, 2, last, `${session.id}:menu`, label, toneOf(session), session.worktree ? `${session.project} · ${session.worktree}` : session.project, status);
+	at(1, 0, briefCell(session, now));
+	at(1, 1, { key: { kind: "screen" }, press: { type: "screen", id: session.id } });
+	if (session.prompts[0]) {
+		at(1, 2, { key: { kind: "option", label: "Answer", index: 0, tone: "waiting" }, press: { type: "prompt", id: session.id } });
+	}
+	if (layout.rows > 2) {
+		// What the session is waiting on, else what was asked of it, else where it runs.
+		const asked = session.firstPrompt && session.firstPrompt !== label ? session.firstPrompt : undefined;
+		const where = session.cwd?.replace(/([\\/])/g, "$1 ");
+		const detail = session.message ?? asked ?? where ?? "";
+		const heading = session.message ? "Message" : asked ? "You asked" : undefined;
+		if (detail) banner(2, 0, last, `${session.id}:detail`, detail, "neutral", heading, undefined, !session.message && !asked);
+	}
+	return cells;
+}
+
+function toneOf(s: Session): Tone {
+	return s.status === "waiting" ? "waiting" : s.status === "working" ? "working" : s.status === "done" ? "done" : "idle";
+}
+
+/**
+ * Prompt view: the session key (top left, next to back) brings its window up; the Brief key sits where the
+ * screen key used to, at the end of the answer row.
+ */
+function promptView(session: Session, prompt: Prompt, nav: Extract<Nav, { view: "prompt" }>, layout: Layout, now: number): Cell[] {
+	const { rows } = layout;
+	const { cells, at, banner, last } = grid(layout);
 
 	at(0, 0, { key: { kind: "nav", icon: "back", waiting: 0, done: 0 }, press: { type: "back" } });
-	at(0, 1, { key: { kind: "session", session }, press: { type: "screen", id: session.id } });
-	const screen: Cell = { key: { kind: "screen" }, press: { type: "screen", id: session.id } };
-	const last = columns - 1;
+	at(0, 1, { key: { kind: "session", session, hint: "screen" }, press: { type: "screen", id: session.id } });
+	const brief = briefCell(session, now);
 
 	if (prompt.kind === "permission") {
 		const ask = `Allow ${prompt.title}?${prompt.summary ? ` ${prompt.summary}` : ""}`;
@@ -152,7 +228,7 @@ function promptView(session: Session, prompt: Prompt, nav: Extract<Nav, { view: 
 			at(1, 1, { key: { kind: "option", label: "Always", sub: prompt.always.label, index: 0, tone: "allow" }, press: { type: "permission", choice: "always" } });
 		}
 		at(1, Math.min(3, last - 1), { key: { kind: "option", label: "No", index: 0, tone: "deny" }, press: { type: "permission", choice: "deny" } });
-		at(1, last, screen);
+		at(1, last, brief);
 		if (rows > 2) banner(2, 0, last, `${prompt.id}:detail`, prompt.detail || prompt.title, "neutral", undefined, undefined, true);
 		return cells;
 	}
@@ -163,7 +239,7 @@ function promptView(session: Session, prompt: Prompt, nav: Extract<Nav, { view: 
 	banner(0, 2, last, `${prompt.id}:q${step}`, q.question, "waiting", q.header ?? "Question", progress);
 
 	const picks = nav.picks[step] ?? [];
-	const optionCols = Math.min(q.options.length, last); // leave the last column for "screen"
+	const optionCols = Math.min(q.options.length, last); // leave the last column for the Brief key
 	q.options.slice(0, optionCols).forEach((o, i) => {
 		const selected = picks.includes(o.label);
 		at(1, i, {
@@ -172,7 +248,7 @@ function promptView(session: Session, prompt: Prompt, nav: Extract<Nav, { view: 
 		});
 		if (rows > 2 && o.description && o.description !== o.label) at(2, i, { key: { kind: "note", text: o.description } });
 	});
-	at(1, last, screen);
+	at(1, last, brief);
 
 	if (rows > 2 && q.multiSelect) {
 		const more = step < prompt.questions.length - 1;

@@ -24,7 +24,7 @@ export function renderKey(key: KeyModel, frame: Frame): string {
 		case "empty":
 			return svg(`<rect width="${S}" height="${S}" fill="#0d1117"/>`);
 		case "session":
-			return renderSession(key.session, frame, key.inGroup);
+			return renderSession(key.session, frame, key.inGroup, key.hint);
 		case "group":
 			return renderGroup(key.project, key.sessions, frame);
 		case "nav":
@@ -41,12 +41,15 @@ export function renderKey(key: KeyModel, frame: Frame): string {
 			return renderScreen();
 		case "submit":
 			return renderSubmit(key.enabled, key.label);
+		case "brief":
+			return renderBrief(key, frame);
 	}
 }
 
 /** Whether a key's image depends on the animation frame (so it must be redrawn every tick). */
 export function isAnimated(key: KeyModel): boolean {
-	if (key.kind === "session") return key.session.status === "working" || (key.session.attention && key.session.status === "waiting");
+	if (key.kind === "session") return key.session.status === "working" || (key.session.attention && key.session.status === "waiting") || briefReady(key.session);
+	if (key.kind === "brief") return key.state === "running" || key.state === "ready";
 	if (key.kind === "group") return key.sessions.some((s) => s.status === "waiting" || s.status === "working");
 	if (key.kind === "nav") return key.waiting > 0;
 	return false;
@@ -58,15 +61,29 @@ export function sessionLabel(s: Session): string {
 	return s.title ?? s.firstPrompt ?? s.worktree ?? s.project;
 }
 
-function renderSession(s: Session, frame: Frame, inGroup = false): string {
+const VIOLET = { bg: "#4c1d95", dim: "#24124a", fg: "#f5f3ff", accent: "#c4b5fd" };
+
+function briefReady(s: Session): boolean {
+	return s.brief?.status === "ready" && !s.brief.seen;
+}
+
+function renderSession(s: Session, frame: Frame, inGroup = false, hint?: "screen"): string {
 	const tone = TONES[s.status];
 	const blinkingOff = s.status === "waiting" && s.attention && !frame.blinkOn;
 	const bg = blinkingOff ? "#2a1a00" : tone.bg;
 	const prompt = s.prompts[0];
 
 	let status = STATUS_TEXT[s.status];
+	let statusColor = tone.accent;
 	if (prompt) status = prompt.kind === "question" ? "question" : `allow ${shortTool(prompt.toolName)}?`;
 	if (s.status === "working") status = "working" + ".".repeat(1 + (frame.tick % 3));
+	// A new brief: the status line alternates with "brief ready" (unless a prompt needs the line).
+	const flashBrief = !prompt && !hint && briefReady(s) && frame.blinkOn;
+	if (flashBrief) {
+		status = "brief ready";
+		statusColor = VIOLET.accent;
+	}
+	if (hint === "screen") status = "show window";
 
 	const top = s.worktree ? (inGroup ? s.worktree : `${s.project} · ${s.worktree}`) : s.project;
 	const lines = wrap(sessionLabel(s), 11, 3);
@@ -84,8 +101,56 @@ function renderSession(s: Session, frame: Frame, inGroup = false): string {
 			text(ellipsis(top, s.attention ? 12 : 15), 10, 31, 16, s.attention ? "#ffffffaa" : "#ffffff77", 600, "start") +
 			dot +
 			lines.map((l, i) => text(l, 72, nameTop + i * (nameSize + 3), nameSize, tone.fg, 700)).join("") +
-			text(ellipsis(status, 14), 72, 132, 18, tone.accent, 700),
+			(briefReady(s) && !hint ? `<rect x="0" y="${S - 6}" width="${S}" height="6" fill="${VIOLET.accent}"/>` : "") +
+			text(ellipsis(status, 14), 72, 132, 18, statusColor, 700),
 	);
+}
+
+/** A page with lines: the brief icon. */
+function docIcon(x: number, y: number, color: string, lines = 3): string {
+	return (
+		`<path d="M${x} ${y} h30 l12 12 v42 h-42 z" fill="none" stroke="${color}" stroke-width="5" stroke-linejoin="round"/>` +
+		Array.from({ length: lines }, (_, i) => `<path d="M${x + 9} ${y + 22 + i * 10} h24" stroke="${color}" stroke-width="4" stroke-linecap="round"/>`).join("")
+	);
+}
+
+function renderBrief(key: Extract<KeyModel, { kind: "brief" }>, frame: Frame): string {
+	const time = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+	const age = key.age < 1 ? "just now" : key.age < 60 ? `${key.age} min ago` : `${Math.floor(key.age / 60)} h ago`;
+	switch (key.state) {
+		case "running": {
+			// A spinner arc that moves every tick.
+			const a = (frame.tick % 8) * 45;
+			const arc = `<circle cx="72" cy="50" r="26" fill="none" stroke="#3b2a7a" stroke-width="8"/>` +
+				`<path d="M72 24 a26 26 0 0 1 26 26" fill="none" stroke="${VIOLET.accent}" stroke-width="8" stroke-linecap="round" transform="rotate(${a} 72 50)"/>`;
+			return svg(rect(VIOLET.dim) + arc + text("writing", 72, 106, 22, VIOLET.fg, 800) + text(time(key.elapsed), 72, 132, 20, VIOLET.accent, 700));
+		}
+		case "ready": {
+			// Lit: bright and pulsing until opened.
+			const on = frame.blinkOn;
+			return svg(
+				rect(on ? "#7c3aed" : VIOLET.bg) +
+					`<rect x="4" y="4" width="136" height="136" rx="16" fill="none" stroke="#ede9fe" stroke-width="${on ? 8 : 4}"/>` +
+					docIcon(51, 16, "#ffffff") +
+					text("Brief ready", 72, 106, 22, "#ffffff", 800) +
+					text("press to open", 72, 130, 16, "#ede9fe", 700),
+			);
+		}
+		case "open":
+			return svg(rect("#3b2a7a") + docIcon(51, 16, VIOLET.accent) + text("Open brief", 72, 106, 22, VIOLET.fg, 800) + text(age, 72, 130, 16, VIOLET.accent, 700));
+		case "stale":
+			return svg(
+				rect("#1f2937") +
+					`<rect x="3" y="3" width="138" height="138" rx="14" fill="none" stroke="#6d28d9" stroke-width="3"/>` +
+					docIcon(51, 16, "#a78bfa") +
+					text("Update brief", 72, 106, 21, "#f3f4f6", 800) +
+					text(`last ${age}`, 72, 130, 16, "#a78bfa", 700),
+			);
+		case "failed":
+			return svg(rect("#7f1d1d") + docIcon(51, 16, "#fecaca") + text("Brief failed", 72, 106, 21, "#fef2f2", 800) + text("press to retry", 72, 130, 16, "#fca5a5", 700));
+		case "none":
+			return svg(rect("#1f2937") + docIcon(51, 16, "#c4b5fd") + text("Brief", 72, 106, 24, "#f3f4f6", 800) + text("walk me through", 72, 130, 15, "#a78bfa", 700));
+	}
 }
 
 function renderGroup(project: string, sessions: Session[], frame: Frame): string {
@@ -318,7 +383,7 @@ function svgView(body: string, x: number, y: number): string {
 }
 
 /** Inbox key (for the user's own profile): sessions needing you, at a glance. */
-export function renderInbox(c: { waiting: number; done: number; working: number; total: number }, frame: Frame): string {
+export function renderInbox(c: { waiting: number; done: number; working: number; total: number; briefs?: number }, frame: Frame): string {
 	if (c.waiting > 0) {
 		const on = frame.blinkOn;
 		return svg(
@@ -326,6 +391,15 @@ export function renderInbox(c: { waiting: number; done: number; working: number;
 				`<rect width="${S}" height="10" fill="#ffb020"/>` +
 				text(String(c.waiting), 72, 92, 64, "#fff4e0", 800) +
 				text("need you", 72, 128, 22, "#ffb020", 800),
+		);
+	}
+	if (c.briefs) {
+		const on = frame.blinkOn;
+		return svg(
+			rect(on ? "#7c3aed" : VIOLET.bg) +
+				`<rect width="${S}" height="10" fill="${VIOLET.accent}"/>` +
+				docIcon(50, 22, "#ffffff", 3) +
+				text(c.briefs === 1 ? "brief ready" : `${c.briefs} briefs`, 72, 120, 20, "#ffffff", 800),
 		);
 	}
 	if (c.done > 0) {

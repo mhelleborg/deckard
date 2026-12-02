@@ -3,6 +3,7 @@
 #   {"id":2,"op":"focus","hwnd":456}       -> {ok}
 #   {"id":3,"op":"alive","pids":[1,2]}     -> [pids still running]
 #   {"id":4,"op":"open","url":"claude://"} -> {ok}   (claude:// URLs only)
+#   {"id":5,"op":"openFile","path":"..."} -> {ok}    (.html files in ~/.deckard/briefs only)
 $ErrorActionPreference = 'Stop'
 
 Add-Type -TypeDefinition @'
@@ -122,6 +123,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             'open' {
                 if (-not ([string]$req.url).StartsWith('claude://')) { throw 'only claude:// URLs' }
                 Start-Process ([string]$req.url); @{ ok = $true }
+            }
+            'openFile' {
+                # Only briefs written by the plugin: .html files directly inside ~/.deckard/briefs.
+                $dir = [IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.deckard/briefs'))
+                $file = [IO.Path]::GetFullPath([string]$req.path)
+                if ([IO.Path]::GetDirectoryName($file) -ne $dir -or [IO.Path]::GetExtension($file) -ne '.html' -or -not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'only briefs can be opened' }
+                Start-Process -FilePath $file; @{ ok = $true }
             }
             'ping' { @{ ok = $true } }
             default { throw "unknown op $($req.op)" }

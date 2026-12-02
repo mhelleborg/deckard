@@ -15,6 +15,10 @@ function host(store: SessionStore) {
 		log: () => {},
 		focus: async (s) => (calls.push(`focus:${s.id}`), true),
 		switchProfile: async (d, p) => void calls.push(`switch:${p ?? "previous"}`),
+		brief: async (s, force) => {
+			calls.push(`brief:${s.id}${force ? ":force" : ""}`);
+			return "started";
+		},
 	};
 	return { h, calls };
 }
@@ -70,7 +74,7 @@ test("group view: back + project sessions", async () => {
 	assert.equal(d.nav.view, "home");
 });
 
-test("session press: focus + acknowledge; with a prompt: open it; long press: focus anyway", async () => {
+test("session press: focus + acknowledge; with a prompt: open it; long press: session menu", async () => {
 	const s = new SessionStore();
 	start(s, "a");
 	s.apply({ session_id: "a", hook_event_name: "Stop" });
@@ -86,7 +90,65 @@ test("session press: focus + acknowledge; with a prompt: open it; long press: fo
 	d.nav = HOME;
 	rerender();
 	await d.press(1, true);
+	assert.equal(d.nav.view, "session");
+	rerender();
+	const cells = d.cells();
+	assert.equal(cells[5].key.kind, "brief");
+	assert.equal(cells[6].key.kind, "screen");
+	assert.equal(cells[7].key.kind === "option" && cells[7].key.label, "Answer");
+	await d.press(6, false);
 	assert.deepEqual(calls, ["focus:a", "focus:a"]);
+	await d.press(7, false);
+	assert.equal(d.nav.view, "prompt");
+	await d.press(0, false); // back to the menu
+	assert.equal(d.nav.view, "session");
+	await d.press(0, false); // back home
+	assert.equal(d.nav.view, "home");
+});
+
+test("brief key: press opens or writes, long press always writes; lit when a new one is ready", async () => {
+	const s = new SessionStore();
+	start(s, "a");
+	const { d, calls, rerender } = deck(s);
+	await d.press(1, true); // menu
+	rerender();
+	assert.equal(d.cells()[5].key.kind === "brief" && d.cells()[5].key.state, "none");
+	await d.press(5, false);
+	await d.press(5, true);
+	assert.deepEqual(calls, ["brief:a", "brief:a:force"]);
+
+	s.setBrief("a", { status: "running", startedAt: Date.now() - 65_000, seen: false });
+	rerender();
+	const running = d.cells()[5].key;
+	assert.equal(running.kind === "brief" && running.state, "running");
+	assert.equal(running.kind === "brief" && running.elapsed >= 65, true);
+
+	s.setBrief("a", { status: "ready", startedAt: 1, finishedAt: Date.now(), file: "x.html", seen: false });
+	rerender();
+	assert.equal(d.cells()[5].key.kind === "brief" && d.cells()[5].key.state, "ready");
+	assert.equal(s.counts().briefs, 1);
+});
+
+test("home: a session with a new brief opens it on press", async () => {
+	const s = new SessionStore();
+	start(s, "a");
+	s.setBrief("a", { status: "ready", startedAt: 1, finishedAt: 2, file: "x.html", seen: false });
+	const { d, calls } = deck(s);
+	await d.press(1, false);
+	assert.deepEqual(calls, ["brief:a"]);
+});
+
+test("prompt view: brief key at the end of the answer row, session key shows the window", async () => {
+	const s = new SessionStore();
+	const { prompt } = s.addPrompt({ session_id: "a", hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" } });
+	const { d, calls, rerender } = deck(s);
+	d.openPrompt(s.get("a")!, prompt.id);
+	rerender();
+	assert.equal(d.cells()[9].key.kind, "brief");
+	await d.press(9, false);
+	await d.press(1, false);
+	assert.deepEqual(calls, ["brief:a", "focus:a"]);
+	assert.equal(d.nav.view, "prompt");
 });
 
 test("permission: Yes / Always / No keys produce hook decisions", async () => {
@@ -138,7 +200,7 @@ test("questions: single select answers and steps through; multi select toggles t
 	let cells = d.cells();
 	assert.equal(cells[5].key.kind === "option" && cells[5].key.label, "Red");
 	assert.equal(cells[10].key.kind === "note" && cells[10].key.text, "warm");
-	assert.equal(cells[9].key.kind, "screen");
+	assert.equal(cells[9].key.kind, "brief");
 
 	await d.press(6, false); // Blue -> next question
 	rerender();
