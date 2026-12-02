@@ -1,4 +1,5 @@
 import type { BriefOutcome } from "./brief.js";
+import type { KnownProject } from "./catalog.js";
 import { isAnimated, renderInbox, renderKey, type Frame } from "./render.js";
 import type { PromptDecision, Session, SessionStore } from "./sessions.js";
 import { answersFor, buildView, HOME, isStale, soleOpenPrompt, type Cell, type Layout, type Nav } from "./view.js";
@@ -18,12 +19,21 @@ export type DeckHost = {
 	switchProfile(deviceId: string, profile?: string): Promise<void>;
 	/** Open the session's brief, or start writing one (force: always write a new one). */
 	brief(session: Session, force: boolean): Promise<BriefOutcome>;
+	/** Write and open the session's diff page. */
+	diff(session: Session): Promise<boolean>;
+	/** Known project folders (cached), and a nudge to re-read them. */
+	projects(): KnownProject[];
+	refreshProjects(): void;
+	/** Start a new Claude Code session in a project folder. */
+	launch(project: KnownProject): Promise<boolean>;
 	log(msg: string): void;
 };
 
 export const PROFILE = "profiles/Deckard";
 const LONG_PRESS_MS = 500;
 const TICK_MS = 500;
+/** A second press on the same project within this time does not start a second session. */
+const LAUNCH_GUARD_MS = 4000;
 
 /** One device's panel: its slot keys, where the user is, and what each key currently shows. */
 export class DeckController {
@@ -31,6 +41,7 @@ export class DeckController {
 	readonly #keys = new Map<number, { id: string; sink: KeySink }>();
 	readonly #last = new Map<number, string>();
 	#cells: Cell[] = [];
+	#launched = { path: "", at: 0 };
 
 	constructor(
 		readonly deviceId: string,
@@ -78,7 +89,7 @@ export class DeckController {
 	render(frame: Frame, force = false): void {
 		const sessions = this.host.store.list();
 		if (isStale(sessions, this.nav)) this.nav = this.nav.view === "prompt" ? this.nav.from : HOME;
-		this.#cells = buildView(sessions, this.nav, this.layout);
+		this.#cells = buildView(sessions, this.nav, this.layout, frame.now ?? Date.now(), this.host.projects());
 		for (const [i, { sink }] of this.#keys) {
 			const cell = this.#cells[i] ?? { key: { kind: "empty" as const } };
 			if (!force && this.#last.has(i) && !isAnimated(cell.key) && this.#lastModel.get(i) === modelKey(cell)) continue;
@@ -109,8 +120,35 @@ export class DeckController {
 				this.nav = this.nav.view === "prompt" || this.nav.view === "session" ? this.nav.from : HOME;
 				return true;
 			case "page":
-				if (this.nav.view === "home" || this.nav.view === "group") this.nav = { ...this.nav, page: press.to };
+				if (this.nav.view === "home" || this.nav.view === "group" || this.nav.view === "projects") this.nav = { ...this.nav, page: press.to };
 				return true;
+			case "projects":
+				this.host.refreshProjects();
+				this.nav = { view: "projects", page: 0 };
+				return true;
+			case "launch": {
+				const project = this.host.projects().find((p) => p.path === press.path);
+				if (!project) return false;
+				const now = Date.now();
+				if (this.#launched.path === project.path && now - this.#launched.at < LAUNCH_GUARD_MS) return false;
+				this.#launched = { path: project.path, at: now };
+				const ok = await this.host.launch(project).catch((e) => (this.host.log(`launch failed: ${e}`), false));
+				if (!ok) {
+					await sink?.showAlert?.();
+					return false;
+				}
+				await sink?.showOk?.();
+				// Back to the overview, where the new session will appear.
+				this.nav = HOME;
+				return true;
+			}
+			case "diff": {
+				const s = store.get(press.id);
+				if (!s) return false;
+				const ok = await this.host.diff(s).catch((e) => (this.host.log(`diff failed: ${e}`), false));
+				if (!ok) await sink?.showAlert?.();
+				return ok;
+			}
 			case "group":
 				this.nav = { view: "group", project: press.project, page: 0 };
 				return true;
@@ -240,7 +278,7 @@ export class DeckManager {
 
 	start(): void {
 		this.#timer ??= setInterval(() => {
-			this.#frame = { blinkOn: !this.#frame.blinkOn, tick: this.#frame.tick + 1 };
+			this.#frame = { blinkOn: !this.#frame.blinkOn, tick: this.#frame.tick + 1, now: Date.now() };
 			this.renderAll();
 		}, TICK_MS);
 		this.#timer.unref?.();
@@ -328,7 +366,7 @@ export class DeckManager {
 
 	#renderInbox(force = false): void {
 		if (this.#inbox.size === 0) return;
-		const image = renderInbox(this.host.store.counts(), this.#frame);
+		const image = renderInbox(this.host.store.counts(this.#frame.now), this.#frame);
 		for (const k of this.#inbox.values()) {
 			if (!force && k.last === image) continue;
 			k.last = image;

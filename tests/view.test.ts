@@ -3,12 +3,15 @@ import { test } from "node:test";
 import { DeckController, type DeckHost } from "../src/deck.js";
 import { renderKey } from "../src/render.js";
 import { SessionStore } from "../src/sessions.js";
+import type { KnownProject } from "../src/catalog.js";
 import { buildView, HOME } from "../src/view.js";
 
 const layout = { columns: 5, rows: 3 };
 const start = (s: SessionStore, id: string, cwd = `X:/git/${id}`) => s.apply({ session_id: id, hook_event_name: "SessionStart", cwd });
 
-function host(store: SessionStore) {
+const project = (name: string, extra: Partial<KnownProject> = {}): KnownProject => ({ path: `X:/git/${name}`, name, parent: "X:/git", lastUsed: 0, pinned: false, ...extra });
+
+function host(store: SessionStore, projects: KnownProject[] = []) {
 	const calls: string[] = [];
 	const h: DeckHost = {
 		store,
@@ -19,12 +22,16 @@ function host(store: SessionStore) {
 			calls.push(`brief:${s.id}${force ? ":force" : ""}`);
 			return "started";
 		},
+		diff: async (s) => (calls.push(`diff:${s.id}`), true),
+		projects: () => projects,
+		refreshProjects: () => void calls.push("refresh"),
+		launch: async (p) => (calls.push(`launch:${p.name}`), true),
 	};
 	return { h, calls };
 }
 
-function deck(store: SessionStore) {
-	const { h, calls } = host(store);
+function deck(store: SessionStore, projects: KnownProject[] = []) {
+	const { h, calls } = host(store, projects);
 	const d = new DeckController("dev", layout, h);
 	for (let i = 0; i < 15; i++) d.attach(i, `k${i}`, { setImage() {} });
 	d.render({ blinkOn: true, tick: 0 });
@@ -56,9 +63,10 @@ test("home: pages when even groups overflow", () => {
 	const s = new SessionStore();
 	for (let i = 0; i < 20; i++) start(s, `p${i}`);
 	const cells = buildView(s.list(), HOME, layout);
-	assert.equal(cells[14].key.kind, "page");
+	assert.equal(cells[13].key.kind, "page");
+	assert.equal(cells[14].key.kind, "projects");
 	const page2 = buildView(s.list(), { view: "home", page: 1 }, layout);
-	assert.equal(page2[1].key.kind === "session" && page2[1].key.session.id, "p13");
+	assert.equal(page2[1].key.kind === "session" && page2[1].key.session.id, "p12");
 });
 
 test("group view: back + project sessions", async () => {
@@ -95,10 +103,12 @@ test("session press: focus + acknowledge; with a prompt: open it; long press: se
 	const cells = d.cells();
 	assert.equal(cells[5].key.kind, "brief");
 	assert.equal(cells[6].key.kind, "screen");
-	assert.equal(cells[7].key.kind === "option" && cells[7].key.label, "Answer");
+	assert.equal(cells[7].key.kind, "diff");
+	assert.equal(cells[8].key.kind === "option" && cells[8].key.label, "Answer");
 	await d.press(6, false);
-	assert.deepEqual(calls, ["focus:a", "focus:a"]);
 	await d.press(7, false);
+	assert.deepEqual(calls, ["focus:a", "focus:a", "diff:a"]);
+	await d.press(8, false);
 	assert.equal(d.nav.view, "prompt");
 	await d.press(0, false); // back to the menu
 	assert.equal(d.nav.view, "session");
@@ -250,4 +260,83 @@ test("every key model renders to an SVG data URL", () => {
 	});
 	const cells = buildView(s.list(), { view: "prompt", sessionId: "a", promptId: prompt.id, step: 0, picks: [], from: HOME }, layout);
 	for (const c of cells) assert.match(renderKey(c.key, { blinkOn: false, tick: 1 }), /^data:image\/svg\+xml,/);
+});
+
+test("home: the last key opens the projects view; a project press starts a session and returns home", async () => {
+	const s = new SessionStore();
+	start(s, "a", "X:/git/deckard/.claude/worktrees/w1");
+	const projects = [project("deckard", { pinned: true }), project("cards")];
+	const { d, calls, rerender } = deck(s, projects);
+	assert.equal(d.cells()[14].key.kind, "projects");
+	await d.press(14, false);
+	rerender();
+	assert.equal(d.nav.view, "projects");
+	const cells = d.cells();
+	assert.equal(cells[0].key.kind === "nav" && cells[0].key.icon, "back");
+	assert.deepEqual(
+		cells.slice(1, 3).map((c) => c.key.kind === "project" && [c.key.name, c.key.live, c.key.pinned]),
+		[
+			["deckard", 1, true],
+			["cards", 0, false],
+		],
+	);
+	await d.press(2, false);
+	assert.deepEqual(calls, ["refresh", "launch:cards"]);
+	assert.equal(d.nav.view, "home");
+
+	// A quick second press does not start a second session.
+	d.nav = { view: "projects", page: 0 };
+	rerender();
+	assert.equal(await d.press(2, false), false);
+	assert.deepEqual(calls, ["refresh", "launch:cards"]);
+	await d.press(0, false);
+	assert.equal(d.nav.view, "home");
+});
+
+test("projects view: a note when there are none, and pages when there are many", () => {
+	const s = new SessionStore();
+	const none = buildView(s.list(), { view: "projects", page: 0 }, layout);
+	assert.equal(none[1].key.kind, "note");
+	const many = Array.from({ length: 20 }, (_, i) => project(`p${i}`));
+	const cells = buildView(s.list(), { view: "projects", page: 0 }, layout, Date.now(), many);
+	assert.equal(cells[14].key.kind, "page");
+	assert.equal(cells[13].key.kind === "project" && cells[13].key.name, "p12");
+});
+
+test("session menu: what the session is doing, and its context use", () => {
+	const s = new SessionStore();
+	start(s, "a");
+	s.apply({ session_id: "a", hook_event_name: "UserPromptSubmit", prompt: "fix it" });
+	s.apply({ session_id: "a", hook_event_name: "PreToolUse", tool_name: "Bash", tool_summary: "Run the tests" });
+	s.apply({ session_id: "a", hook_event_name: "SubagentStart", agent_id: "x1", agent_type: "Explore" });
+	s.apply({ session_id: "a", hook_event_name: "SubagentStart", agent_id: "x2", agent_type: "Explore" });
+	s.setTranscriptInfo("a", { context: { tokens: 620_000, limit: 1_000_000 } });
+	const cells = buildView(s.list(), { view: "session", sessionId: "a", from: HOME }, layout);
+	const detail = cells[10].key;
+	assert.equal(detail.kind === "banner" && detail.heading, "Now");
+	assert.equal(detail.kind === "banner" && detail.text, "Bash: Run the tests · 2 subagents: Explore ×2");
+	assert.equal(cells[14].key.kind === "banner" && cells[14].key.corner, "62% ctx");
+	assert.equal(cells[4].key.kind === "banner" && cells[4].key.corner, "working 0s");
+});
+
+test("render: session status line shows the tool and turn time, stalled, compacting", async () => {
+	const { sessionStatus } = await import("../src/render.js");
+	const { STALL_MS } = await import("../src/sessions.js");
+	const s = new SessionStore();
+	start(s, "a");
+	s.apply({ session_id: "a", hook_event_name: "UserPromptSubmit", prompt: "go" });
+	s.apply({ session_id: "a", hook_event_name: "PreToolUse", tool_name: "Bash" });
+	const a = s.get("a")!;
+	const t0 = a.turnStartedAt!;
+	assert.equal(sessionStatus(a, t0 + 125_000), "Bash 2m");
+	s.apply({ session_id: "a", hook_event_name: "PostToolUse", tool_name: "Bash" });
+	assert.equal(sessionStatus(a, a.updatedAt + 5_000), `working ${Math.floor((a.updatedAt + 5_000 - t0) / 1000)}s`);
+	assert.equal(sessionStatus(a, a.updatedAt + STALL_MS + 60_000).startsWith("stalled "), true);
+	s.apply({ session_id: "a", hook_event_name: "PreCompact", trigger: "auto" });
+	assert.equal(sessionStatus(a, a.updatedAt + STALL_MS + 60_000), "compacting");
+	s.apply({ session_id: "a", hook_event_name: "Stop" });
+	assert.match(sessionStatus(a, Date.now()), /^done \d+s$/);
+	for (const k of [{ kind: "projects" as const }, { kind: "diff" as const }, { kind: "project" as const, name: "deckard", parent: "X:\git", live: 2, pinned: true }]) {
+		assert.match(renderKey(k, { blinkOn: true, tick: 0 }), /^data:image\/svg\+xml,/);
+	}
 });

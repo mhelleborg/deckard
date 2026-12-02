@@ -1,8 +1,8 @@
-import type { Session, SessionStatus } from "./sessions.js";
-import type { KeyModel, Tone } from "./view.js";
+import { isStalled, lastActivity, type Session } from "./sessions.js";
+import { duration, formatTokens, toneOf, turnsLeft, type KeyModel, type Tone } from "./view.js";
 
-/** Animation state shared by all keys: blink phase and a frame counter for "working" dots. */
-export type Frame = { blinkOn: boolean; tick: number };
+/** Animation state shared by all keys: blink phase, a frame counter for "working" motion, and the time. */
+export type Frame = { blinkOn: boolean; tick: number; now?: number };
 
 const S = 144; // Keys render at 144x144 (the MK.2 shows 72x72; 2x keeps text crisp).
 const FONT = "Segoe UI, Helvetica, Arial, sans-serif";
@@ -13,6 +13,7 @@ const TONES: Record<Tone, { bg: string; fg: string; accent: string }> = {
 	working: { bg: "#0b3c5d", fg: "#e1effe", accent: "#3fa9f5" },
 	waiting: { bg: "#7a4b00", fg: "#fff4e0", accent: "#ffb020" },
 	done: { bg: "#14532d", fg: "#e3fcec", accent: "#3ddc84" },
+	stalled: { bg: "#4c1d2b", fg: "#ffe4ea", accent: "#fb7185" },
 	allow: { bg: "#166534", fg: "#ecfdf3", accent: "#4ade80" },
 	deny: { bg: "#7f1d1d", fg: "#fef2f2", accent: "#f87171" },
 	neutral: { bg: "#1f2937", fg: "#f3f4f6", accent: "#9ca3af" },
@@ -25,6 +26,14 @@ export function renderKey(key: KeyModel, frame: Frame): string {
 			return svg(`<rect width="${S}" height="${S}" fill="#0d1117"/>`);
 		case "session":
 			return renderSession(key.session, frame, key.inGroup, key.hint);
+		case "projects":
+			return renderProjectsEntry();
+		case "project":
+			return renderProject(key);
+		case "diff":
+			return renderDiff();
+		case "context":
+			return renderContext(key.context);
 		case "group":
 			return renderGroup(key.project, key.sessions, frame);
 		case "nav":
@@ -48,14 +57,14 @@ export function renderKey(key: KeyModel, frame: Frame): string {
 
 /** Whether a key's image depends on the animation frame (so it must be redrawn every tick). */
 export function isAnimated(key: KeyModel): boolean {
-	if (key.kind === "session") return key.session.status === "working" || (key.session.attention && key.session.status === "waiting") || briefReady(key.session);
+	// Working keys move and count up; stalled keys count up.
+	if (key.kind === "session") return key.session.status === "working" || (key.session.attention && key.session.status === "waiting") || briefReady(key.session) || !!key.session.compactingSince;
 	if (key.kind === "brief") return key.state === "running" || key.state === "ready";
 	if (key.kind === "group") return key.sessions.some((s) => s.status === "waiting" || s.status === "working");
 	if (key.kind === "nav") return key.waiting > 0;
 	return false;
 }
 
-const STATUS_TEXT: Record<SessionStatus, string> = { idle: "idle", working: "working", waiting: "needs you", done: "done" };
 
 export function sessionLabel(s: Session): string {
 	return s.title ?? s.firstPrompt ?? s.worktree ?? s.project;
@@ -67,16 +76,58 @@ function briefReady(s: Session): boolean {
 	return s.brief?.status === "ready" && !s.brief.seen;
 }
 
+/** The status line of a session key. */
+export function sessionStatus(s: Session, now: number): string {
+	const prompt = s.prompts[0];
+	if (prompt) return prompt.kind === "question" ? "question" : `allow ${shortTool(prompt.toolName)}?`;
+	if (s.compactingSince) return "compacting";
+	switch (s.status) {
+		case "waiting":
+			return "needs you";
+		case "working": {
+			if (isStalled(s, now)) return `stalled ${duration(now - lastActivity(s))}`;
+			const took = s.turnStartedAt ? ` ${duration(now - s.turnStartedAt)}` : "";
+			return s.tool ? `${shortTool(s.tool.name)}${took}` : `working${took}`;
+		}
+		case "done":
+			return s.turnStartedAt && s.turnEndedAt ? `done ${duration(s.turnEndedAt - s.turnStartedAt)}` : "done";
+		case "idle":
+			return "idle";
+	}
+}
+
+/** Thin bar under the top strip: how full the context window is (amber from 70%, red from 85%). */
+function contextBar(s: Session): string {
+	if (!s.context || s.context.limit <= 0) return "";
+	const f = Math.min(1, s.context.tokens / s.context.limit);
+	const color = f >= 0.85 ? "#f87171" : f >= 0.7 ? "#fbbf24" : "#ffffffaa";
+	// A tick where the session last auto-compacted: it will likely compact there again.
+	const tick = s.context.compactAt && s.context.compactAt < s.context.limit ? `<rect x="${Math.round((S * s.context.compactAt) / s.context.limit) - 1}" y="8" width="3" height="10" fill="#ffffff"/>` : "";
+	return `<rect x="0" y="10" width="${S}" height="6" fill="#00000066"/><rect x="0" y="10" width="${Math.max(3, Math.round(S * f))}" height="6" fill="${color}"/>${tick}`;
+}
+
+/** Badge with the number of running subagents: a small fork glyph and the count. */
+function subagentBadge(n: number, right: number, fg: string): string {
+	if (n <= 0) return "";
+	const w = n > 9 ? 50 : 42;
+	const x = right - w;
+	return (
+		`<rect x="${x}" y="19" width="${w}" height="22" rx="11" fill="#00000055"/>` +
+		`<path d="M${x + 10} 24 v12 M${x + 10} 29 q0 5 8 6" stroke="${fg}" stroke-width="2.5" fill="none" stroke-linecap="round"/>` +
+		`<circle cx="${x + 10}" cy="24" r="2.5" fill="${fg}"/><circle cx="${x + 19}" cy="35" r="2.5" fill="${fg}"/>` +
+		text(String(n), x + w - 8, 36, 16, fg, 800, "end")
+	);
+}
+
 function renderSession(s: Session, frame: Frame, inGroup = false, hint?: "screen"): string {
-	const tone = TONES[s.status];
+	const now = frame.now ?? Date.now();
+	const tone = TONES[toneOf(s, now)];
 	const blinkingOff = s.status === "waiting" && s.attention && !frame.blinkOn;
 	const bg = blinkingOff ? "#2a1a00" : tone.bg;
 	const prompt = s.prompts[0];
 
-	let status = STATUS_TEXT[s.status];
+	let status = sessionStatus(s, now);
 	let statusColor = tone.accent;
-	if (prompt) status = prompt.kind === "question" ? "question" : `allow ${shortTool(prompt.toolName)}?`;
-	if (s.status === "working") status = "working" + ".".repeat(1 + (frame.tick % 3));
 	// A new brief: the status line alternates with "brief ready" (unless a prompt needs the line).
 	const flashBrief = !prompt && !hint && briefReady(s) && frame.blinkOn;
 	if (flashBrief) {
@@ -86,19 +137,26 @@ function renderSession(s: Session, frame: Frame, inGroup = false, hint?: "screen
 	if (hint === "screen") status = "show window";
 
 	const top = s.worktree ? (inGroup ? s.worktree : `${s.project} · ${s.worktree}`) : s.project;
+	const agents = s.subagents?.length ?? 0;
 	const lines = wrap(sessionLabel(s), 11, 3);
 	const nameSize = lines.length > 2 ? 21 : 24;
 	const nameTop = lines.length > 2 ? 60 : 66;
 
 	const dot =
 		s.attention && (s.status !== "waiting" || frame.blinkOn)
-			? `<circle cx="128" cy="25" r="9" fill="#ffffff" stroke="#000000" stroke-opacity="0.35" stroke-width="3"/>`
+			? `<circle cx="128" cy="30" r="9" fill="#ffffff" stroke="#000000" stroke-opacity="0.35" stroke-width="3"/>`
 			: "";
 
+	// Working: a lighter block slides along the top strip.
+	const motion = s.status === "working" && !isStalled(s, now) ? `<rect x="${((frame.tick % 6) * S) / 6}" y="0" width="${S / 6}" height="10" fill="#ffffff88"/>` : "";
+	const badgeRight = s.attention ? 114 : 138;
 	return svg(
 		rect(bg) +
 			`<rect width="${S}" height="10" fill="${tone.accent}"/>` +
-			text(ellipsis(top, s.attention ? 12 : 15), 10, 31, 16, s.attention ? "#ffffffaa" : "#ffffff77", 600, "start") +
+			motion +
+			contextBar(s) +
+			text(ellipsis(top, (s.attention ? 12 : 15) - (agents ? 5 : 0)), 10, 35, 16, s.attention ? "#ffffffaa" : "#ffffff77", 600, "start") +
+			subagentBadge(agents, badgeRight, tone.fg) +
 			dot +
 			lines.map((l, i) => text(l, 72, nameTop + i * (nameSize + 3), nameSize, tone.fg, 700)).join("") +
 			(briefReady(s) && !hint ? `<rect x="0" y="${S - 6}" width="${S}" height="6" fill="${VIOLET.accent}"/>` : "") +
@@ -142,9 +200,10 @@ function renderBrief(key: Extract<KeyModel, { kind: "brief" }>, frame: Frame): s
 			return svg(
 				rect("#1f2937") +
 					`<rect x="3" y="3" width="138" height="138" rx="14" fill="none" stroke="#6d28d9" stroke-width="3"/>` +
-					docIcon(51, 16, "#a78bfa") +
-					text("Update brief", 72, 106, 21, "#f3f4f6", 800) +
-					text(`last ${age}`, 72, 130, 16, "#a78bfa", 700),
+					docIcon(51, 12, "#a78bfa") +
+					text("Open brief", 72, 94, 22, "#f3f4f6", 800) +
+					text(age, 72, 115, 15, "#a78bfa", 700) +
+					text("hold: update", 72, 135, 15, "#fbbf24", 700),
 			);
 		case "failed":
 			return svg(rect("#7f1d1d") + docIcon(51, 16, "#fecaca") + text("Brief failed", 72, 106, 21, "#fef2f2", 800) + text("press to retry", 72, 130, 16, "#fca5a5", 700));
@@ -159,7 +218,7 @@ function renderGroup(project: string, sessions: Session[], frame: Frame): string
 	const bg = waiting && !frame.blinkOn ? "#2a1a00" : tone.bg;
 	const dots = sessions
 		.slice(0, 8)
-		.map((s, i) => `<circle cx="${20 + i * 15}" cy="122" r="5.5" fill="${TONES[s.status].accent}"/>`)
+		.map((s, i) => `<circle cx="${20 + i * 15}" cy="122" r="5.5" fill="${TONES[toneOf(s, frame.now)].accent}"/>`)
 		.join("");
 	return svg(
 		rect(bg) +
@@ -224,6 +283,107 @@ function renderNote(value: string): string {
 		rect("#0f141b") +
 			`<path d="M72 4 l-8 8 h16 z" fill="#374151"/>` +
 			lines.map((l, i) => text(l, 10, 30 + i * (size + 5), size, "#cbd5e1", 500, "start")).join(""),
+	);
+}
+
+/** Home's last key: into the projects view, to start a new session. */
+function renderProjectsEntry(): string {
+	return svg(
+		rect("#0f2a2a") +
+			`<rect x="3" y="3" width="138" height="138" rx="14" fill="none" stroke="#2dd4bf" stroke-width="3"/>` +
+			`<path d="M72 28 v52 M46 54 h52" stroke="#ccfbf1" stroke-width="11" stroke-linecap="round"/>` +
+			text("new", 72, 112, 22, "#ccfbf1", 800) +
+			text("session", 72, 134, 18, "#5eead4", 700),
+	);
+}
+
+/** A project folder in the projects view. */
+function renderProject(key: Extract<KeyModel, { kind: "project" }>): string {
+	// Break long names at camel humps and punctuation (marked so the inserted spaces can be taken out again).
+	const size = key.name.length <= 9 ? 25 : key.name.length <= 11 ? 21 : 18;
+	const SOFT = "\u0001";
+	const soft = key.name.replace(/([a-z0-9])([A-Z])/g, `$1${SOFT} $2`).replace(/([._-])(?=.)/g, `$1${SOFT} `);
+	const perLine = Math.floor(126 / (size * 0.6));
+	const lines = key.name.length <= perLine ? [key.name] : wrap(soft, perLine, 3).map((l) => l.replaceAll(`${SOFT} `, "").replaceAll(SOFT, ""));
+	const parent = key.parent.replace(/\\/g, "/").split("/").filter(Boolean).slice(-2).join("/");
+	return svg(
+		rect("#0f2a2a") +
+			`<rect width="${S}" height="10" fill="#2dd4bf"/>` +
+			// "+" badge: this starts something new.
+			`<circle cx="122" cy="32" r="13" fill="#2dd4bf"/><path d="M122 25 v14 M115 32 h14" stroke="#0f2a2a" stroke-width="4" stroke-linecap="round"/>` +
+			(key.pinned ? `<path d="M14 22 h14 v20 l-7 -5 l-7 5 z" fill="#5eead4"/>` : "") +
+			lines.map((l, i) => text(l, 72, ([76, 64, 56][lines.length - 1] ?? 56) + i * (size + 5), size, "#f0fdfa", 800)).join("") +
+			text(ellipsis(parent, 16), 72, 116, 14, "#5eead4", 600, "middle", MONO) +
+			(key.live ? text(`${key.live} open`, 72, 136, 15, "#99f6e4", 700) : ""),
+	);
+}
+
+/** Colour for a context fill fraction: calm, amber from 70%, red from 85%. */
+function contextColor(f: number): string {
+	return f >= 0.85 ? "#f87171" : f >= 0.7 ? "#fbbf24" : "#7dd3fc";
+}
+
+/**
+ * Session menu: the context window. Percentage, tokens of window, a sparkline of its size after each reply (scaled
+ * to the window, so drops are compactions), the compaction count, and how many turns are likely left.
+ */
+function renderContext(c: NonNullable<Extract<KeyModel, { kind: "context" }>["context"]>): string {
+	const f = Math.min(1, c.tokens / c.limit);
+	const color = contextColor(f);
+	const left = turnsLeft(c);
+
+	// Sparkline box: x 10..134, y 92..114.
+	const [x0, x1, y0, y1] = [10, 134, 92, 114];
+	const h = c.history ?? [];
+	// Scaled to the session's own range (with the compaction line in view), so growth and drops show; the
+	// percentage above already says how full the window is.
+	const top = Math.min(c.limit, Math.max(c.compactAt ?? 0, c.tokens, ...h) * 1.15) || c.limit;
+	const yOf = (v: number) => y1 - (Math.min(v, top) / top) * (y1 - y0);
+	let spark = `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="#0b1220"/>`;
+	if (c.compactAt && c.compactAt < top) {
+		spark += `<path d="M${x0} ${yOf(c.compactAt).toFixed(1)} H${x1}" stroke="#ffffff55" stroke-width="1.5" stroke-dasharray="4 3"/>`;
+	}
+	if (h.length >= 2) {
+		const step = (x1 - x0) / (h.length - 1);
+		const pts = h.map((v, i) => `${(x0 + i * step).toFixed(1)},${yOf(v).toFixed(1)}`);
+		spark += `<path d="M${pts.join(" L")} L${x1},${y1} L${x0},${y1} Z" fill="${color}33"/>`;
+		spark += `<polyline points="${pts.join(" ")}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/>`;
+	}
+
+	// Compactions: a small circular arrow and the count, top right.
+	const compacts = c.compactions
+		? `<path d="M113 15 a7 7 0 1 0 7 7" fill="none" stroke="#a5b4fc" stroke-width="2.5"/><path d="M120 18 l0 5 l-5 0" fill="none" stroke="#a5b4fc" stroke-width="2.5"/>` +
+			text(String(c.compactions), 134, 28, 16, "#a5b4fc", 800, "end")
+		: "";
+	// About 15 characters fit. Without a growth estimate yet: the model.
+	const bottom = left
+		? left.turns === 0
+			? left.until === "compact"
+				? "compact due"
+				: "nearly full"
+			: `${left.turns > 99 ? "99+" : `~${left.turns}`} turn${left.turns === 1 ? "" : "s"} left`
+		: (c.model?.replace(/^claude-/, "") ?? "");
+	return svg(
+		rect("#111827") +
+			text("context", 10, 28, 16, "#9ca3af", 700, "start") +
+			compacts +
+			text(`${Math.round(f * 100)}%`, 72, 68, 36, color, 800) +
+			text(`${formatTokens(c.tokens)} / ${formatTokens(c.limit)}`, 72, 86, 14, "#cbd5e1", 600, "middle", MONO) +
+			spark +
+			text(bottom, 72, 134, 15, left && left.turns <= 3 ? "#fbbf24" : "#9ca3af", 700),
+	);
+}
+
+/** Session menu: open a page with the session's uncommitted changes. */
+function renderDiff(): string {
+	return svg(
+		rect("#1f2937") +
+			`<rect x="30" y="18" width="84" height="76" rx="8" fill="#111827" stroke="#374151" stroke-width="3"/>` +
+			`<rect x="38" y="30" width="68" height="12" rx="3" fill="#15402a"/><path d="M44 36 h10 M49 31 v10" stroke="#4ade80" stroke-width="3"/>` +
+			`<rect x="38" y="50" width="68" height="12" rx="3" fill="#4a1d1d"/><path d="M44 56 h10" stroke="#f87171" stroke-width="3"/>` +
+			`<rect x="38" y="70" width="68" height="12" rx="3" fill="#15402a"/><path d="M44 76 h10 M49 71 v10" stroke="#4ade80" stroke-width="3"/>` +
+			text("Diff", 72, 120, 24, "#f3f4f6", 800) +
+			text("changes", 72, 138, 15, "#9ca3af", 700),
 	);
 }
 
@@ -383,7 +543,7 @@ function svgView(body: string, x: number, y: number): string {
 }
 
 /** Inbox key (for the user's own profile): sessions needing you, at a glance. */
-export function renderInbox(c: { waiting: number; done: number; working: number; total: number; briefs?: number }, frame: Frame): string {
+export function renderInbox(c: { waiting: number; done: number; working: number; stalled?: number; total: number; briefs?: number }, frame: Frame): string {
 	if (c.waiting > 0) {
 		const on = frame.blinkOn;
 		return svg(
@@ -405,6 +565,14 @@ export function renderInbox(c: { waiting: number; done: number; working: number;
 	if (c.done > 0) {
 		return svg(
 			rect("#14532d") + `<rect width="${S}" height="10" fill="#3ddc84"/>` + text(String(c.done), 72, 92, 64, "#e3fcec", 800) + text("done", 72, 128, 22, "#3ddc84", 800),
+		);
+	}
+	if (c.stalled) {
+		return svg(
+			rect(TONES.stalled.bg) +
+				`<rect width="${S}" height="10" fill="${TONES.stalled.accent}"/>` +
+				text(String(c.stalled), 72, 92, 64, TONES.stalled.fg, 800) +
+				text("stalled", 72, 128, 22, TONES.stalled.accent, 800),
 		);
 	}
 	const sub = c.working > 0 ? `${c.working} working` : c.total > 0 ? `${c.total} idle` : "no sessions";

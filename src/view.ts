@@ -1,10 +1,13 @@
 import type { Brief } from "./brief.js";
-import type { Prompt, PromptQuestion, Session } from "./sessions.js";
+import { isInside, type KnownProject } from "./catalog.js";
+import { isStalled, lastActivity, prettyTool, type Prompt, type PromptQuestion, type Session } from "./sessions.js";
 
 /** Where the user is in the Deckard panel. */
 export type Nav =
 	| { view: "home"; page: number }
 	| { view: "group"; project: string; page: number }
+	/** Known project folders, to start a new session in (top level, from the key at the end of Home). */
+	| { view: "projects"; page: number }
 	/** Session menu (long press on a session): focus, brief, answer. */
 	| { view: "session"; sessionId: string; from: ListNav }
 	| { view: "prompt"; sessionId: string; promptId: string; step: number; picks: string[][]; from: Exclude<Nav, { view: "prompt" }> };
@@ -14,12 +17,20 @@ export type ListNav = Extract<Nav, { view: "home" | "group" }>;
 
 export const HOME: Nav = { view: "home", page: 0 };
 
-export type Tone = "idle" | "working" | "waiting" | "done" | "allow" | "deny" | "neutral" | "accent";
+export type Tone = "idle" | "working" | "waiting" | "done" | "stalled" | "allow" | "deny" | "neutral" | "accent";
 
 /** What a key shows. Rendering lives in render.ts. */
 export type KeyModel =
 	| { kind: "empty" }
 	| { kind: "session"; session: Session; inGroup?: boolean; hint?: "screen" }
+	/** Home's entry to the projects view. */
+	| { kind: "projects" }
+	/** A known project folder: press to start a new session there. `live`: sessions running in it now. */
+	| { kind: "project"; name: string; parent: string; live: number; pinned: boolean }
+	/** The session menu's Diff key. */
+	| { kind: "diff" }
+	/** The session menu's Context key: how full the window is, how it got there, how long it will last. */
+	| { kind: "context"; context: NonNullable<Session["context"]> }
 	| { kind: "group"; project: string; sessions: Session[] }
 	| { kind: "nav"; icon: "exit" | "back"; waiting: number; done: number }
 	| { kind: "page"; page: number; pages: number }
@@ -32,7 +43,10 @@ export type KeyModel =
 	/** The Brief key: write or open a walkthrough of the session. Lights up when a new one is ready. */
 	| { kind: "brief"; state: BriefKeyState; elapsed: number; age: number };
 
-/** none: never written · running: being written · ready: new, unread · open: read, current · stale: read, session moved on · failed */
+/**
+ * none: never written · running: being written (a press opens the previous one, if any) · ready: new, unread ·
+ * open: read, current · stale: read, the session has moved on since (a press still opens it; hold to update) · failed
+ */
 export type BriefKeyState = "none" | "running" | "ready" | "open" | "stale" | "failed";
 
 export function briefState(b?: Brief): BriefKeyState {
@@ -54,6 +68,9 @@ export type Press =
 	| { type: "submit" }
 	| { type: "screen"; id: string }
 	| { type: "brief"; id: string }
+	| { type: "diff"; id: string }
+	| { type: "projects" }
+	| { type: "launch"; path: string }
 	| { type: "prompt"; id: string };
 
 export type Cell = { key: KeyModel; press?: Press };
@@ -63,22 +80,24 @@ export type Layout = { columns: number; rows: number };
 const EMPTY: Cell = { key: { kind: "empty" } };
 
 /** Lay out the current view over a device's keys (reading order). */
-export function buildView(sessions: Session[], nav: Nav, layout: Layout, now = Date.now()): Cell[] {
+export function buildView(sessions: Session[], nav: Nav, layout: Layout, now = Date.now(), projects: KnownProject[] = []): Cell[] {
 	const size = layout.columns * layout.rows;
 	switch (nav.view) {
 		case "home":
 			return homeView(sessions, nav.page, size);
 		case "group":
 			return groupView(sessions, nav.project, nav.page, size);
+		case "projects":
+			return projectsView(sessions, projects, nav.page, size);
 		case "session": {
 			const session = sessions.find((s) => s.id === nav.sessionId);
-			if (!session) return buildView(sessions, nav.from, layout, now);
+			if (!session) return buildView(sessions, nav.from, layout, now, projects);
 			return sessionView(session, layout, now);
 		}
 		case "prompt": {
 			const session = sessions.find((s) => s.id === nav.sessionId);
 			const prompt = session?.prompts.find((p) => p.id === nav.promptId);
-			if (!session || !prompt) return buildView(sessions, nav.from, layout, now);
+			if (!session || !prompt) return buildView(sessions, nav.from, layout, now, projects);
 			return promptView(session, prompt, nav, layout, now);
 		}
 	}
@@ -92,6 +111,7 @@ export function isStale(sessions: Session[], nav: Nav): boolean {
 	}
 	if (nav.view === "session") return !sessions.some((s) => s.id === nav.sessionId);
 	if (nav.view === "group") return !sessions.some((s) => s.project === nav.project);
+	if (nav.view === "projects") return false;
 	return false;
 }
 
@@ -102,9 +122,11 @@ function counts(sessions: Session[]) {
 	};
 }
 
+/** Home: exit, the sessions, and (last key) the way to start a new one. */
 function homeView(sessions: Session[], page: number, size: number): Cell[] {
 	const nav: Cell = { key: { kind: "nav", icon: "exit", ...counts(sessions) }, press: { type: "exit" } };
-	const capacity = size - 1;
+	const tail: Cell | undefined = size >= 4 ? { key: { kind: "projects" }, press: { type: "projects" } } : undefined;
+	const capacity = size - 1 - (tail ? 1 : 0);
 	let items: Cell[] = sessions.map(sessionCell);
 
 	if (items.length > capacity) {
@@ -115,7 +137,32 @@ function homeView(sessions: Session[], page: number, size: number): Cell[] {
 			list.length === 1 ? sessionCell(list[0]) : { key: { kind: "group", project, sessions: list }, press: { type: "group", project } },
 		);
 	}
-	return paged(nav, items, page, size);
+	return paged(nav, items, page, size, tail);
+}
+
+/** Known project folders, pinned first, then most recently used. Press one to start a session in it. */
+function projectsView(sessions: Session[], projects: KnownProject[], page: number, size: number): Cell[] {
+	const nav: Cell = { key: { kind: "nav", icon: "back", ...counts(sessions) }, press: { type: "back" } };
+	const live = new Map<string, number>();
+	for (const s of sessions) {
+		const home = projectFor(s, projects);
+		if (home) live.set(home.path, (live.get(home.path) ?? 0) + 1);
+	}
+	const cells = projects.map(
+		(p): Cell => ({
+			key: { kind: "project", name: p.name, parent: p.parent, pinned: p.pinned, live: live.get(p.path) ?? 0 },
+			press: { type: "launch", path: p.path },
+		}),
+	);
+	if (cells.length === 0) cells.push({ key: { kind: "note", text: "No projects yet. Folders you use Claude Code in show up here." } });
+	return paged(nav, cells, page, size);
+}
+
+/** The project a session belongs to: the deepest known folder holding its cwd, else (worktrees) one with its repo name. */
+export function projectFor(s: Session, projects: KnownProject[]): KnownProject | undefined {
+	const holding = s.cwd ? projects.filter((p) => isInside(s.cwd!, p.path)).sort((a, b) => b.path.length - a.path.length)[0] : undefined;
+	if (holding && !s.worktree) return holding;
+	return projects.find((p) => p.name === s.project) ?? holding;
 }
 
 function groupView(sessions: Session[], project: string, page: number, size: number): Cell[] {
@@ -128,9 +175,9 @@ function sessionCell(session: Session): Cell {
 	return { key: { kind: "session", session }, press: { type: "session", id: session.id } };
 }
 
-/** Fill keys after the nav key; when items overflow, the last key pages through them. */
-function paged(nav: Cell, items: Cell[], page: number, size: number): Cell[] {
-	const capacity = size - 1;
+/** Fill keys after the nav key; when items overflow, a pager key (before the tail key, if any) pages through them. */
+function paged(nav: Cell, items: Cell[], page: number, size: number, tail?: Cell): Cell[] {
+	const capacity = size - 1 - (tail ? 1 : 0);
 	let shown = items;
 	let pager: Cell | undefined;
 	if (items.length > capacity) {
@@ -141,8 +188,9 @@ function paged(nav: Cell, items: Cell[], page: number, size: number): Cell[] {
 		pager = { key: { kind: "page", page: p, pages }, press: { type: "page", to: (p + 1) % pages } };
 	}
 	const cells = [nav, ...shown];
-	while (cells.length < size - (pager ? 1 : 0)) cells.push(EMPTY);
+	while (cells.length < size - (pager ? 1 : 0) - (tail ? 1 : 0)) cells.push(EMPTY);
 	if (pager) cells.push(pager);
+	if (tail) cells.push(tail);
 	return cells.slice(0, size);
 }
 
@@ -178,33 +226,96 @@ export function briefCell(session: Session, now: number): Cell {
 /**
  * Session menu:
  *   [ back ][ session ][ ====== title banner ====== ]
- *   [ brief][  focus  ][ answer ]
- *   [ ============ folder / last message =========== ]
+ *   [ brief][  focus  ][ diff ][ answer ]
+ *   [ ===== message / what it is doing / what you asked / folder ===== ]
  */
 function sessionView(session: Session, layout: Layout, now: number): Cell[] {
 	const { cells, at, banner, last } = grid(layout);
 	const label = session.title ?? session.firstPrompt ?? session.worktree ?? session.project;
-	const status = session.prompts[0] ? (session.prompts[0].kind === "question" ? "question" : "permission") : session.status === "waiting" ? "needs you" : session.status;
+	const status = session.prompts[0]
+		? session.prompts[0].kind === "question"
+			? "question"
+			: "permission"
+		: session.status === "waiting"
+			? "needs you"
+			: isStalled(session, now)
+				? `stalled ${duration(now - lastActivity(session))}`
+				: session.status === "working" && session.turnStartedAt
+					? `working ${duration(now - session.turnStartedAt)}`
+					: session.status;
 	at(0, 0, { key: { kind: "nav", icon: "back", waiting: 0, done: 0 }, press: { type: "back" } });
 	at(0, 1, { key: { kind: "session", session, hint: "screen" }, press: { type: "screen", id: session.id } });
-	banner(0, 2, last, `${session.id}:menu`, label, toneOf(session), session.worktree ? `${session.project} · ${session.worktree}` : session.project, status);
+	banner(0, 2, last, `${session.id}:menu`, label, toneOf(session, now), session.worktree ? `${session.project} · ${session.worktree}` : session.project, status);
 	at(1, 0, briefCell(session, now));
 	at(1, 1, { key: { kind: "screen" }, press: { type: "screen", id: session.id } });
+	if (session.cwd) at(1, 2, { key: { kind: "diff" }, press: { type: "diff", id: session.id } });
 	if (session.prompts[0]) {
-		at(1, 2, { key: { kind: "option", label: "Answer", index: 0, tone: "waiting" }, press: { type: "prompt", id: session.id } });
+		at(1, 3, { key: { kind: "option", label: "Answer", index: 0, tone: "waiting" }, press: { type: "prompt", id: session.id } });
 	}
+	if (session.context && last >= 4) at(1, last, { key: { kind: "context", context: session.context } });
 	if (layout.rows > 2) {
-		// What the session is waiting on, else what was asked of it, else where it runs.
+		// What the session is waiting on, else what it is doing, else what was asked of it, else where it runs.
 		const asked = session.firstPrompt && session.firstPrompt !== label ? session.firstPrompt : undefined;
 		const where = session.cwd?.replace(/([\\/])/g, "$1 ");
-		const detail = session.message ?? asked ?? where ?? "";
-		const heading = session.message ? "Message" : asked ? "You asked" : undefined;
-		if (detail) banner(2, 0, last, `${session.id}:detail`, detail, "neutral", heading, undefined, !session.message && !asked);
+		const doing = activityText(session);
+		const detail = session.message ?? doing ?? asked ?? where ?? "";
+		const heading = session.message ? "Message" : doing ? "Now" : asked ? "You asked" : undefined;
+		if (detail) banner(2, 0, last, `${session.id}:detail:${heading}`, detail, "neutral", heading, contextText(session), !session.message && !doing && !asked);
 	}
 	return cells;
 }
 
-function toneOf(s: Session): Tone {
+/** What a session is busy with: compaction, the current tool, running subagents. */
+export function activityText(s: Session): string | undefined {
+	const parts: string[] = [];
+	if (s.compactingSince) parts.push("Compacting the conversation");
+	else if (s.status === "working" && s.tool) parts.push(`${prettyTool(s.tool.name)}${s.tool.summary ? `: ${s.tool.summary}` : ""}`);
+	const agents = s.subagents ?? [];
+	if (agents.length) {
+		const types = new Map<string, number>();
+		for (const a of agents) types.set(a.type ?? "agent", (types.get(a.type ?? "agent") ?? 0) + 1);
+		const list = [...types].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(", ");
+		parts.push(`${agents.length} subagent${agents.length === 1 ? "" : "s"}: ${list}`);
+	}
+	return parts.length ? parts.join(" · ") : undefined;
+}
+
+/** "62% context" */
+export function contextText(s: Session): string | undefined {
+	if (!s.context) return undefined;
+	return `${Math.round((100 * s.context.tokens) / s.context.limit)}% ctx`;
+}
+
+/** 950, 42k, 1.2M */
+export function formatTokens(n: number): string {
+	if (n < 1000) return String(Math.round(n));
+	if (n < 999_500) return `${Math.round(n / 1000)}k`;
+	const m = n / 1_000_000;
+	return `${m >= 10 || Number.isInteger(Math.round(m * 10) / 10) ? Math.round(m) : m.toFixed(1)}M`;
+}
+
+/**
+ * Roughly how many more turns fit: room left before the session's last auto-compaction size (where it will likely
+ * compact again) or, without one, before the window is full, at the recent growth per turn.
+ */
+export function turnsLeft(c: NonNullable<Session["context"]>): { turns: number; until: "compact" | "full" } | undefined {
+	if (!c.perTurn || c.perTurn <= 0) return undefined;
+	const until = c.compactAt && c.compactAt > c.tokens ? "compact" : "full";
+	const room = (until === "compact" ? c.compactAt! : c.limit) - c.tokens;
+	return { turns: Math.max(0, Math.floor(room / c.perTurn)), until };
+}
+
+/** Short elapsed time for a key: 42s, 7m, 1h05. */
+export function duration(ms: number): string {
+	const sec = Math.max(0, Math.floor(ms / 1000));
+	if (sec < 60) return `${sec}s`;
+	const min = Math.floor(sec / 60);
+	if (min < 60) return `${min}m`;
+	return `${Math.floor(min / 60)}h${String(min % 60).padStart(2, "0")}`;
+}
+
+export function toneOf(s: Session, now = Date.now()): Tone {
+	if (isStalled(s, now)) return "stalled";
 	return s.status === "waiting" ? "waiting" : s.status === "working" ? "working" : s.status === "done" ? "done" : "idle";
 }
 

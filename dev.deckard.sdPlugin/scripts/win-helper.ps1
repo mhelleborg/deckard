@@ -4,7 +4,7 @@
 #   {"id":7,"op":"focusTab","pid":123}     -> {ok,tab}  (window, and Windows Terminal tab, of pid's console)
 #   {"id":3,"op":"alive","pids":[1,2]}     -> [pids still running]
 #   {"id":4,"op":"open","url":"claude://"} -> {ok}   (claude:// URLs only)
-#   {"id":5,"op":"openFile","path":"..."} -> {ok}    (.html files in ~/.deckard/briefs only)
+#   {"id":5,"op":"openFile","path":"..."} -> {ok}    (.html files in ~/.deckard/briefs or %TEMP%/deckard-diffs only)
 $ErrorActionPreference = 'Stop'
 
 Add-Type -TypeDefinition @'
@@ -197,10 +197,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 Start-Process ([string]$req.url); @{ ok = $true }
             }
             'openFile' {
-                # Only briefs written by the plugin: .html files directly inside ~/.deckard/briefs.
-                $dir = [IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.deckard/briefs'))
+                # Only pages written by the plugin: .html files directly inside ~/.deckard/briefs (briefs) or
+                # %TEMP%/deckard-diffs (diff pages; the same folder as Node's os.tmpdir()).
+                $tmp = if ($env:TEMP) { $env:TEMP } else { $env:TMP }
+                $dirs = @([IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.deckard/briefs')), [IO.Path]::GetFullPath((Join-Path $tmp 'deckard-diffs')))
                 $file = [IO.Path]::GetFullPath([string]$req.path)
-                if ([IO.Path]::GetDirectoryName($file) -ne $dir -or [IO.Path]::GetExtension($file) -ne '.html' -or -not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'only briefs can be opened' }
+                if ($dirs -notcontains [IO.Path]::GetDirectoryName($file) -or [IO.Path]::GetExtension($file) -ne '.html' -or -not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'only briefs can be opened' }
                 Start-Process -FilePath $file; @{ ok = $true }
             }
             'ping' { @{ ok = $true } }

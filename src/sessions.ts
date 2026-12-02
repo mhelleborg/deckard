@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { Brief } from "./brief.js";
 import { projectOf } from "./project.js";
+import type { ContextInfo, ContextUse } from "./transcript.js";
 
 /** What a session is doing, as far as the deck is concerned. */
 export type SessionStatus = "idle" | "working" | "waiting" | "done";
@@ -59,6 +60,19 @@ export type Session = {
 	prompts: Prompt[];
 	/** Walkthrough written by a fork of the session (see brief.ts). */
 	brief?: Brief;
+	/** When the current (or last) turn started and ended: UserPromptSubmit and Stop. */
+	turnStartedAt?: number;
+	turnEndedAt?: number;
+	/** The tool the main agent is running right now (PreToolUse until its PostToolUse). */
+	tool?: { name: string; summary?: string; since: number };
+	/** Subagents running for this session (SubagentStart until SubagentStop). */
+	subagents?: { id: string; type?: string; since: number }[];
+	/** Set by PreCompact; cleared by the next event (compaction ends with SessionStart, source "compact"). */
+	compactingSince?: number;
+	/** Last write to the transcript (ms since epoch): activity between hook events. */
+	transcriptAt?: number;
+	/** Context window use and how it got there, from the transcript (see transcript.ts). */
+	context?: ContextUse & Partial<ContextInfo>;
 };
 
 /** An event as sent by the hook script: the Claude Code hook payload, trimmed. */
@@ -77,7 +91,29 @@ export type AgentEvent = {
 	prompt?: string;
 	/** Parent pid of the hook process. */
 	pid?: number;
+	/** Set when the event comes from inside a subagent (and on SubagentStart/SubagentStop). */
+	agent_id?: string;
+	agent_type?: string;
+	/** One line on what a tool call does (PreToolUse): description, command, path. */
+	tool_summary?: string;
+	/** SessionStart: startup, resume, clear, compact. */
+	source?: string;
+	/** PreCompact: auto or manual. */
+	trigger?: string;
 };
+
+/** A working session with no hook event and no transcript write for this long is shown as stalled. */
+export const STALL_MS = (Number(process.env.DECKARD_STALL_MIN) || 5) * 60_000;
+
+/** Last sign of life: a hook event or a transcript write. */
+export function lastActivity(s: Session): number {
+	return Math.max(s.updatedAt, s.transcriptAt ?? 0);
+}
+
+/** Working, but nothing has happened for a while: a hung command, a dead terminal, a stuck API call. */
+export function isStalled(s: Session, now = Date.now()): boolean {
+	return s.status === "working" && s.prompts.length === 0 && !s.compactingSince && now - lastActivity(s) > STALL_MS;
+}
 
 /** The decision returned to a PermissionRequest hook, or null to leave it to the screen. */
 export type PromptDecision = {
@@ -107,11 +143,16 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 		}
 
 		const s = this.#ensure(ev);
+		const now = s.updatedAt;
+		if (ev.hook_event_name !== "PreCompact" && ev.hook_event_name !== "Notification") s.compactingSince = undefined;
 		switch (ev.hook_event_name) {
 			case "SessionStart":
 				if (s.status !== "working") s.status = "idle";
 				break;
 			case "UserPromptSubmit":
+				s.turnStartedAt = now;
+				s.turnEndedAt = undefined;
+				s.tool = undefined;
 				// Skip machine messages (task notifications, command output): they start with a tag.
 				if (!s.firstPrompt && ev.prompt && !ev.prompt.trimStart().startsWith("<")) s.firstPrompt = ev.prompt.replace(/\s+/g, " ").trim().slice(0, 80);
 				this.#clearPrompts(s);
@@ -122,6 +163,20 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 			case "PreToolUse":
 			case "PostToolUse":
 				if (ev.tool_digest) this.#clearPrompts(s, (p) => p.toolName === ev.tool_name && p.digest === ev.tool_digest);
+				if (ev.agent_id) {
+					// A subagent's tool call: activity, and it may resolve a prompt, but it says nothing about the main
+					// agent (a background subagent can run on after the turn has finished).
+					if (s.prompts.length === 0 && s.status === "waiting") {
+						s.status = "working";
+						s.attention = false;
+						s.message = undefined;
+					}
+					break;
+				}
+				if (ev.hook_event_name === "PreToolUse" && ev.tool_name) {
+					s.tool = { name: ev.tool_name, summary: ev.tool_summary, since: now };
+				} else if (s.tool?.name === ev.tool_name) s.tool = undefined;
+				s.turnStartedAt ??= now;
 				if (s.prompts.length === 0) {
 					s.status = "working";
 					s.attention = false;
@@ -135,8 +190,21 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 				s.attention = true;
 				s.message = ev.message;
 				break;
+			case "PreCompact":
+				s.compactingSince = now;
+				break;
+			case "SubagentStart":
+				if (ev.agent_id && !s.subagents?.some((a) => a.id === ev.agent_id)) {
+					s.subagents = [...(s.subagents ?? []), { id: ev.agent_id, type: ev.agent_type, since: now }];
+				}
+				break;
+			case "SubagentStop":
+				if (ev.agent_id) s.subagents = s.subagents?.filter((a) => a.id !== ev.agent_id);
+				break;
 			case "Stop":
 				this.#clearPrompts(s);
+				s.tool = undefined;
+				s.turnEndedAt = now;
 				s.status = "done";
 				s.attention = true;
 				s.message = undefined;
@@ -215,6 +283,19 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 		if (changed) this.emit("change");
 	}
 
+	/** What the transcript says: when it last changed, and how full the context window is. */
+	setTranscriptInfo(id: string, info: { transcriptAt?: number; context?: Session["context"] }): void {
+		const s = this.#sessions.get(id);
+		if (!s) return;
+		const changed =
+			(info.transcriptAt !== undefined && info.transcriptAt !== s.transcriptAt) ||
+			(info.context !== undefined && JSON.stringify(info.context) !== JSON.stringify(s.context));
+		if (!changed) return;
+		if (info.transcriptAt !== undefined) s.transcriptAt = info.transcriptAt;
+		if (info.context !== undefined) s.context = info.context;
+		this.emit("change");
+	}
+
 	setBrief(id: string, brief: Brief | undefined): void {
 		const s = this.#sessions.get(id);
 		if (!s) return;
@@ -239,16 +320,17 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 		return this.#sessions.get(id);
 	}
 
-	counts(): { waiting: number; done: number; working: number; total: number; prompts: number; briefs: number } {
-		let waiting = 0, done = 0, working = 0, prompts = 0, briefs = 0;
+	counts(now = Date.now()): { waiting: number; done: number; working: number; stalled: number; total: number; prompts: number; briefs: number } {
+		let waiting = 0, done = 0, working = 0, stalled = 0, prompts = 0, briefs = 0;
 		for (const s of this.#sessions.values()) {
 			if (s.status === "waiting") waiting++;
 			else if (s.status === "done" && s.attention) done++;
+			else if (isStalled(s, now)) stalled++;
 			else if (s.status === "working") working++;
 			prompts += s.prompts.length;
 			if (s.brief?.status === "ready" && !s.brief.seen) briefs++;
 		}
-		return { waiting, done, working, total: this.#sessions.size, prompts, briefs };
+		return { waiting, done, working, stalled, total: this.#sessions.size, prompts, briefs };
 	}
 
 	/** Serializable state (open prompts are not persisted: their hooks do not survive a restart). */
@@ -263,8 +345,16 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 			this.#sessions.set(s.id, {
 				...s,
 				prompts: [],
-				// A brief being written when we went down will never finish; a finished one stays.
-				brief: s.brief?.status === "running" ? undefined : s.brief,
+				// Subagent and compaction events may have been missed while we were down.
+				subagents: undefined,
+				compactingSince: undefined,
+				// A brief being written when we went down will never finish: fall back to the one before it, if any.
+				brief:
+					s.brief?.status !== "running"
+						? s.brief
+						: s.brief.file
+							? { ...s.brief, status: "ready", seen: true, stale: true }
+							: undefined,
 				// A prompt that was open when we went down is still on screen.
 				message: s.status === "waiting" ? (s.message ?? "Waiting on screen") : s.message,
 			});

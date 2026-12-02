@@ -20,13 +20,23 @@ by reordering.
 
 When there are more sessions than keys, sessions are **grouped by project** (worktrees count as their repo).
 A project with one session still shows that session directly; projects with several show a folder key with a
-count and a dot per session. If even that overflows, the last key pages.
+count and a dot per session. If even that overflows, a pager key (next to the last) pages.
+
+The **last key** is always **New session**: it opens the projects view. Starting a session is a different job
+from watching the running ones, so it lives in its own view instead of mixing folders you could start in with the
+sessions that are running.
 
 ### Session key
 
-- top: project (small) · middle: desktop session title, first prompt, or folder name · bottom: status
-- amber blinking + white dot: needs you (prompt or question) · green + dot: finished, unseen
-- blue with moving dots: working · grey: idle
+- top: project (small), subagent badge · middle: desktop session title, first prompt, or folder name · bottom: status
+- amber blinking + white dot: needs you (prompt or question) · green + dot: finished, unseen (`done 12m`: turn time)
+- blue, a light block moving along the top strip: working; status `Bash 3m` (running tool, turn time) or `working 3m`
+- rose: **stalled**, working but no hook event and no transcript write for 5 minutes (`stalled 7m`): a hung command,
+  a dead terminal, a stuck call. Not blinking: it needs a look, not an answer. The Inbox shows stalled sessions
+  when nothing needs you.
+- `compacting` from PreCompact until the next event
+- thin bar under the top strip: context window use (white, amber from 70%, red from 85%)
+- grey: idle
 - violet bar along the bottom, status line flashing "brief ready": a new brief is waiting
 
 Press: if a prompt is pending, open it; if a new brief is ready, open the brief; otherwise **focus the session's
@@ -36,11 +46,21 @@ window** and mark it seen. Long press (≥ 0.5 s): the **session menu**.
 
 ```
 [ back  ][ session ][ ===== title · status ===== ]
-[ brief ][  focus  ][ answer ]
-[ ======== message / what you asked / folder ======== ]
+[ brief ][  focus  ][  diff  ][ answer ][ context ]
+[ ==== message / now: tool, subagents / what you asked / folder ==== ctx % ]
 ```
 
-The session key (next to back) shows its window too. **Answer** appears only while a prompt is open.
+The session key (next to back) shows its window too. **Answer** appears only while a prompt is open, at the end
+of the row, so the keys before it never move. **Diff** writes a page with the uncommitted changes (against HEAD,
+new files included) and unpushed commits, and opens it: git only, no model call, so unlike a brief it is free and
+is written fresh on every press.
+
+**Context** (last key of the row, informational): percentage of the window (white, amber from 70%, red from 85%),
+`tokens / window`, a sparkline of the context size after each of the last 48 replies, scaled to the session's own
+range so growth and compaction drops show, with a dashed line at the size of the last auto-compaction, a
+compaction count (top right), and `~N turns left`: room before the last auto-compaction size (where it will likely
+compact again), else before the window is full, at the average growth of the last five turns. `compact due` when
+less than a turn is left. Until there are two turns to measure, the model is shown instead.
 
 ### Briefs
 
@@ -48,17 +68,41 @@ A brief is an HTML walkthrough of a session: *needs you* (decisions, questions, 
 your words with any deviations, what was done (grouped by purpose, with diffs to expand), what is and is not
 verified, and the plan. It is written by a **fork** of the session (`claude -p --resume <id> --fork-session
 --no-session-persistence`). The fork knows everything the session knows, its reasoning included, while the session
-itself is untouched and keeps working. The fork is read-only (Read, Grep, Glob, git diff/status/log/show), skips MCP
-servers and the Deckard hook, and is not saved. The plugin saves its reply to `~/.deckard/briefs` with a CSP that
-blocks network access, and opens it in the default browser. Briefs older than 14 days are deleted.
+itself is untouched and keeps working.
+
+**Prompt cache.** The fork is built to reuse the session's prompt cache: its first request must start with the same
+bytes as the session's own (tools, system prompt, model, messages). So it passes no flag that changes the tool list
+(`--tools`, `--strict-mcp-config`, `--disallowedTools`, `--json-schema` each caused a full miss when measured), uses
+the session's model (read from the transcript), and relies on Claude Code's recorded system prompt. Read-only is
+enforced by a PreToolUse guard hook (`scripts/brief-guard.mjs`: only Read, Grep, Glob and read-only git; its deny
+wins over the user's own allow rules) plus `dontAsk`. The JSON schema goes in the prompt, at the end. Measured: a
+fork of a multi-turn terminal session read 48,379 of 48,392 input tokens from cache. Desktop app sessions only share
+the first ~50k (tools and system prompt): their messages are sent differently, so a brief of a long desktop session
+pays for the conversation again. The cache lives an hour after the session's last request.
+
+The fork is not saved and skips the Deckard hook. It returns JSON (schema in `brief-page.ts`) and the plugin renders it with a fixed template, so every brief has the same layout and all model
+text is escaped (only `code`, **bold** and *em* survive). The page is saved to `~/.deckard/briefs` with a CSP that
+blocks network access, and opened in the default browser.
+
+The page: a header with the status, a one-line headline and counts (needs you, done, checks passing, unverified,
+files); a sticky table of contents; **Needs you** cards (decision, question, risk, blocker, review) with the options
+as buttons that copy a ready-to-paste reply, and a suggestion; the goal (your words quoted, how it was understood,
+deviations); a timeline of done work with expandable diffs, commands and outputs (copy button, coloured diffs);
+verified vs not verified; numbered next steps (blocked ones marked); files changed. Light and dark mode, narrow
+screens, print (all evidence expanded). A banner warns when the brief is over 15 minutes old. `e` expands or
+collapses all evidence. The footer says how long the fork took and what it cost.
+
+Cleanup: a new brief replaces the session's previous file. Every hour (and at start) the plugin deletes briefs that no
+live session points at once they are a day old, so at most one brief per live session is kept, plus those of sessions
+that ended in the last day.
+
+**Press opens the latest brief, however old; hold writes a new one.** Each brief costs one model call over the
+session's whole context, so writing is never a side effect of wanting to read.
 
 Brief key states: **Brief** (none yet: press to write) · **writing** with a spinner and elapsed time (typically
-under a minute) · **Brief ready**, pulsing violet until opened · **Open brief** (read, still current) · **Update brief**
-(read, but the session has moved on: press writes a new one) · **Brief failed** (press to retry; a previous brief is
-kept if there was one). A long press on the Brief key always writes a new brief.
-
-Each brief costs one model call over the session's whole context, so a press reopens the current brief instead of
-writing again whenever it can.
+under a minute; a press meanwhile opens the previous brief) · **Brief ready**, pulsing violet until opened · **Open
+brief** with its age (read, still current) · **Open brief** with an amber "hold: update" (read, and the session has
+moved on since) · **Brief failed** (press to retry; a previous brief is kept if there was one).
 
 ### Prompt view
 
@@ -84,3 +128,16 @@ writing again whenever it can.
 ### Folder view
 
 Back + the project's sessions, same session keys as Home.
+
+### Projects view
+
+```
+[ back ][ project ][ project ][ project ][ project ]
+[ project ] …                                      [ pager ]
+```
+
+Folders Claude Code has been used in: pinned ones first (`~/.deckard/projects.json`), then most recently used.
+Each key: folder name, parent path, a teal "+" (this starts something), and how many sessions run there now.
+Press starts `claude` in that folder in a new terminal tab and goes back to Home, where the new session shows up
+with its first hook event. A second press on the same folder within 4 s is ignored, so a double tap does not start
+two sessions.

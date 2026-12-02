@@ -5,11 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { Inbox } from "./actions/inbox.js";
 import { BriefRunner, pruneBriefs } from "./brief.js";
+import { launchSession, ProjectCatalog } from "./catalog.js";
 import { SessionSlot } from "./actions/session-slot.js";
 import { DeckManager, PROFILE } from "./deck.js";
 import { DesktopSessions } from "./desktop.js";
+import { pruneDiffs, removeDiffDir, writeDiffPage } from "./diff.js";
 import { DEFAULT_PORT, startServer } from "./server.js";
 import { type Session, SessionStore } from "./sessions.js";
+import { type ContextScanner, updateScanner } from "./transcript.js";
 import { interpretChain, WinHelper } from "./winhelper.js";
 
 streamDeck.logger.setLevel("info");
@@ -21,6 +24,7 @@ const store = new SessionStore();
 const desktop = new DesktopSessions();
 const win = new WinHelper(log);
 const briefs = new BriefRunner({ store, log, open: (file) => win.openFile(file) });
+const catalog = new ProjectCatalog(log);
 
 const decks = new DeckManager({
 	store,
@@ -31,6 +35,13 @@ const decks = new DeckManager({
 		await streamDeck.profiles.switchToProfile(deviceId, profile);
 	},
 	brief: (session, force) => briefs.request(session, force),
+	diff: async (session) => {
+		await win.openFile(await writeDiffPage(session));
+		return true;
+	},
+	projects: () => catalog.list(),
+	refreshProjects: () => void catalog.refresh().then(() => decks.renderAll()),
+	launch: (project) => launchSession(project, catalog.config, log),
 });
 
 // A simulated panel, always available in the browser simulator.
@@ -49,8 +60,19 @@ win.warmUp();
 decks.start();
 setInterval(pruneDeadSessions, 15_000).unref();
 setInterval(watchTranscripts, 1000).unref();
+setInterval(() => void readTranscriptInfo(), 5000).unref();
+void catalog.refresh().then(() => decks.renderAll());
+setInterval(() => void catalog.refresh(), 5 * 60_000).unref();
 setInterval(() => void briefs.refreshStale(), 5000).unref();
-void pruneBriefs();
+// Cleanup of old briefs: at start and every hour.
+const cleanBriefs = () =>
+	void pruneBriefs(store.list().flatMap((s) => (s.brief?.file ? [s.brief.file] : []))).then((n) => n && log(`brief: cleaned up ${n} old brief(s)`));
+cleanBriefs();
+setInterval(cleanBriefs, 3_600_000).unref();
+// Diff pages are throwaway: expire after 10 minutes, and go with the plugin.
+void pruneDiffs();
+setInterval(() => void pruneDiffs(), 5 * 60_000).unref();
+process.on("exit", removeDiffDir);
 process.on("exit", () => briefs.stopAll());
 
 /** Learn which process and window a session lives in, and whether the desktop app hosts it. */
@@ -143,6 +165,31 @@ async function watchTranscripts(): Promise<void> {
 		}
 	}
 	for (const id of transcriptMarks.keys()) if (!store.list().some((s) => s.prompts.some((p) => p.id === id))) transcriptMarks.delete(id);
+}
+
+/**
+ * Between hook events, the transcript tells whether a session is still alive (a long reply writes to it) and how full
+ * its context window is. Read only when it has changed.
+ */
+const transcriptSeen = new Map<string, { file: string; mtime: number; scanner: ContextScanner }>();
+async function readTranscriptInfo(): Promise<void> {
+	const live = new Set<string>();
+	for (const s of store.list()) {
+		if (!s.transcriptPath) continue;
+		live.add(s.id);
+		try {
+			const { mtimeMs } = await stat(s.transcriptPath);
+			const seen = transcriptSeen.get(s.id);
+			if (seen?.file === s.transcriptPath && seen.mtime === mtimeMs) continue;
+			// Only what was appended since the last read is parsed.
+			const scanner = await updateScanner(s.transcriptPath, seen?.file === s.transcriptPath ? seen.scanner : undefined);
+			transcriptSeen.set(s.id, { file: s.transcriptPath, mtime: mtimeMs, scanner });
+			store.setTranscriptInfo(s.id, { transcriptAt: Math.round(mtimeMs), context: scanner.result() });
+		} catch {
+			// No transcript (persistence off) or unreadable right now.
+		}
+	}
+	for (const id of transcriptSeen.keys()) if (!live.has(id)) transcriptSeen.delete(id);
 }
 
 async function appendedConversation(file: string, from: number, to: number): Promise<boolean> {

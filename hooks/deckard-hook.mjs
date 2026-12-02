@@ -49,13 +49,32 @@ async function main() {
 			return;
 		}
 
-		const body = { ...common, message: p.message, notification_type: p.notification_type, tool_name: p.tool_name };
+		const body = {
+			...common,
+			message: p.message,
+			notification_type: p.notification_type,
+			tool_name: p.tool_name,
+			agent_id: p.agent_id,
+			agent_type: p.agent_type,
+			source: p.source,
+			trigger: p.trigger,
+		};
 		if (p.hook_event_name === "PostToolUse" || p.hook_event_name === "PreToolUse") body.tool_digest = digest(p.tool_input);
+		if (p.hook_event_name === "PreToolUse") body.tool_summary = summary(p.tool_input);
 		if (p.hook_event_name === "UserPromptSubmit" && typeof p.prompt === "string") body.prompt = p.prompt.slice(0, 200);
 		await fetch(`${base}/event`, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(1500) });
 	} catch {
 		// Deck not running, or it went away: leave everything to the screen.
 	}
+}
+
+// One line on what a tool call does, for the deck's session menu.
+function summary(input) {
+	if (!input || typeof input !== "object") return undefined;
+	for (const k of ["description", "command", "file_path", "notebook_path", "pattern", "url", "query", "prompt", "path"]) {
+		if (typeof input[k] === "string" && input[k].trim()) return input[k].replace(/\s+/g, " ").trim().slice(0, 160);
+	}
+	return undefined;
 }
 
 // Must match digestToolInput in src/sessions.ts.
