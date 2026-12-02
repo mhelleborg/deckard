@@ -152,7 +152,7 @@ two sessions. Long press opens the restore view filtered to that folder.
 
 Past Claude Code sessions that are not running now, most recently used first: the transcripts under
 `~/.claude/projects` (the newest 120; `claude -p` and SDK runs, sessions without a prompt, and temp/app-data folders
-are left out, worktrees are kept). Each key, in indigo with a circular arrow (this brings something back): project
+are left out, worktrees are kept). Each key, in indigo with a history clock (this brings something back): project
 (and worktree), the session's title (its `/rename` title, else Claude Code's own, else the first prompt), and how
 long ago it was last used. Press resumes it and goes back to Home: `claude --resume <id>` in its folder in a new
 terminal tab, or, for a session the Claude desktop app hosts (not archived), the app's deep link. The same 4 s

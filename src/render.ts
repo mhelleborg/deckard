@@ -230,11 +230,10 @@ function renderGroup(project: string, sessions: Session[], frame: Frame): string
 		.join("");
 	return svg(
 		rect(bg) +
-			// folder tab
-			`<path d="M10 22 h40 l10 10 h74 v4 h-124 z" fill="${tone.accent}"/>` +
-			text(String(sessions.length), 120, 62, 30, tone.fg, 800, "end") +
+			glyph(FOLDER, 32, 32, 36, tone.accent, 3.5) +
+			text(String(sessions.length), 130, 46, 34, tone.fg, 800, "end") +
 			wrap(project, 11, 2)
-				.map((l, i) => text(l, 12, 70 + i * 25, 22, tone.fg, 700, "start"))
+				.map((l, i) => text(l, 12, 82 + i * 24, 22, tone.fg, 700, "start"))
 				.join("") +
 			dots,
 	);
@@ -249,7 +248,7 @@ function renderNav(key: Extract<KeyModel, { kind: "nav" }>, frame: Frame): strin
 			: key.done > 0
 				? text(`${key.done} done`, 72, 100, 20, "#3ddc84", 800)
 				: text("all clear", 72, 100, 20, "#6b7280", 700);
-	return svg(rect("#111827") + arrow + counts + text("exit", 72, 130, 18, "#6b7280", 700));
+	return svg(rect("#111827") + glyph(EXIT, 72, 44, 64, "#e5e7eb", 8) + counts + text("exit", 72, 130, 18, "#6b7280", 700));
 }
 
 function renderPage(page: number, pages: number): string {
@@ -307,16 +306,29 @@ function renderProjectsEntry(): string {
 
 const INDIGO = { bg: "#1e1b4b", strip: "#818cf8", fg: "#eef2ff", accent: "#a5b4fc" };
 
-/** A circular arrow (resume) centred at cx, cy. */
-function resumeIcon(cx: number, cy: number, r: number, color: string, width: number): string {
-	const a = (deg: number) => [cx + r * Math.cos((deg * Math.PI) / 180), cy + r * Math.sin((deg * Math.PI) / 180)].map((n) => n.toFixed(1));
-	const [sx, sy] = a(-60);
-	const [ex, ey] = a(200);
-	const h = width * 1.6;
+/**
+ * A line glyph drawn on a 24-unit grid, centred at cx, cy and `size` px wide. `width` is the stroke in px, so a
+ * glyph keeps the same weight at any size.
+ */
+function glyph(d: string, cx: number, cy: number, size: number, color: string, width: number): string {
+	const k = size / 24;
 	return (
-		`<path d="M${sx} ${sy} A${r} ${r} 0 1 1 ${ex} ${ey}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/>` +
-		`<path d="M${(Number(sx) - h).toFixed(1)} ${(Number(sy) - h * 0.6).toFixed(1)} L${sx} ${sy} L${(Number(sx) - h * 0.2).toFixed(1)} ${(Number(sy) + h).toFixed(1)}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"/>`
+		`<g transform="translate(${cx - size / 2} ${cy - size / 2}) scale(${k})">` +
+		`<path d="${d}" fill="none" stroke="${color}" stroke-width="${(width / k).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/></g>`
 	);
+}
+
+/** A clock face whose rim turns back on itself: history, resume a past session. */
+const HISTORY = "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M12 7v5l4 2";
+/** A clockwise circular arrow: compaction. */
+const CYCLE = "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5";
+/** A door with an arrow leaving it: exit. */
+const EXIT = "M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4 M8 7l-5 5 5 5 M3 12h12";
+/** A folder. */
+const FOLDER = "M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z";
+
+function resumeIcon(cx: number, cy: number, size: number, color: string, width: number): string {
+	return glyph(HISTORY, cx, cy, size, color, width);
 }
 
 /** "now", "12m", "3h", "5d" ago. */
@@ -332,7 +344,7 @@ function renderRestoreEntry(): string {
 	return svg(
 		rect(INDIGO.bg) +
 			`<rect x="3" y="3" width="138" height="138" rx="14" fill="none" stroke="${INDIGO.strip}" stroke-width="3"/>` +
-			resumeIcon(72, 54, 24, INDIGO.fg, 9) +
+			resumeIcon(72, 52, 60, INDIGO.fg, 8) +
 			text("restore", 72, 112, 22, INDIGO.fg, 800) +
 			text("session", 72, 134, 18, INDIGO.accent, 700),
 	);
@@ -348,7 +360,7 @@ function renderPast(key: Extract<KeyModel, { kind: "past" }>): string {
 		rect(INDIGO.bg) +
 			`<rect width="${S}" height="10" fill="${INDIGO.strip}"/>` +
 			text(ellipsis(top, 12), 10, 35, 16, "#ffffff88", 600, "start") +
-			resumeIcon(124, 29, 8, INDIGO.accent, 3) +
+			resumeIcon(124, 29, 22, INDIGO.accent, 3) +
 			lines.map((l, i) => text(l, 72, first + i * (size + 3), size, INDIGO.fg, 700)).join("") +
 			text(ago(key.age), 72, 132, 17, INDIGO.accent, 700),
 	);
@@ -443,7 +455,7 @@ function renderContext(c: NonNullable<Extract<KeyModel, { kind: "context" }>["co
 
 	// Compactions: a small circular arrow and the count, top right.
 	const compacts = c.compactions
-		? `<path d="M113 15 a7 7 0 1 0 7 7" fill="none" stroke="#a5b4fc" stroke-width="2.5"/><path d="M120 18 l0 5 l-5 0" fill="none" stroke="#a5b4fc" stroke-width="2.5"/>` +
+		? glyph(CYCLE, 110, 22, 18, "#a5b4fc", 2.5) +
 			text(String(c.compactions), 134, 28, 16, "#a5b4fc", 800, "end")
 		: "";
 	// About 15 characters fit. Without a growth estimate yet: the model.
