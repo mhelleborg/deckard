@@ -40,7 +40,7 @@ sessions that are running.
 - violet bar along the bottom, status line flashing "brief ready": a new brief is waiting
 
 Press: if a prompt is pending, open it; if a new brief is ready, open the brief; otherwise **focus the session's
-window** and mark it seen. Long press (≥ 0.5 s): the **session menu**.
+window** and mark it seen. Long press (≥ 0.35 s): the **session menu**.
 
 ### Session menu
 

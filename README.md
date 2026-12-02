@@ -72,7 +72,7 @@ bar for how full the context window is (amber from 70%, red from 85%), and a bad
 more sessions than keys, sessions are grouped into project folders (worktrees count as their repository).
 
 - **Press** a session: opens its prompt if one is waiting, or its new brief, otherwise brings its window to the front.
-- **Hold** a session (half a second): opens its menu with **Brief**, **Focus**, **Diff** and **Context**, plus
+- **Hold** a session (about a third of a second): opens its menu with **Brief**, **Focus**, **Diff** and **Context**, plus
   **Answer** while a prompt is open. The bottom row says what the session is doing right now.
 - **New session** (bottom right): pick a project folder to start `claude` there in a new Windows Terminal tab. The
   number on a folder is how many sessions already run there.

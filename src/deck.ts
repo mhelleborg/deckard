@@ -30,7 +30,7 @@ export type DeckHost = {
 };
 
 export const PROFILE = "profiles/Deckard";
-const LONG_PRESS_MS = 500;
+const LONG_PRESS_MS = 350;
 const TICK_MS = 500;
 /** A second press on the same project within this time does not start a second session. */
 const LAUNCH_GUARD_MS = 4000;

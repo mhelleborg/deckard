@@ -82,7 +82,7 @@ When behaviour a user sees changes, update [docs/design.md](docs/design.md) (UX)
 - **Brief pages never contain model-written markup.** All model text goes through `escapeHtml`/`inline` in
   `brief-page.ts`; the page carries a no-network CSP. Tests check class names and the CSP.
 - **Keys don't move under a finger.** Sessions keep first-seen order; urgency is colour and blinking, never reordering.
-  Key 0 is always navigation (Exit on Home, Back elsewhere). Presses act on key up so long presses (>= 500 ms) work.
+  Key 0 is always navigation (Exit on Home, Back elsewhere). Presses act on key up so long presses (>= 350 ms) work.
 - **`view.ts` stays pure** (no I/O, time passed in), so views are testable without a deck.
 - **Don't hand-edit `dev.deckard.sdPlugin/profiles/Deckard.streamDeckProfile`**; change `scripts/make-profile.mjs`.
 - **Spawning `claude` from inside a Claude Code session** (tests, experiments): unset `CLAUDECODE`,
