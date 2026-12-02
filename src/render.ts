@@ -240,8 +240,7 @@ function renderGroup(project: string, sessions: Session[], frame: Frame): string
 }
 
 function renderNav(key: Extract<KeyModel, { kind: "nav" }>, frame: Frame): string {
-	const arrow = `<path d="M60 26 L36 46 L60 66 M38 46 H104" stroke="#e5e7eb" stroke-width="9" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
-	if (key.icon === "back") return svg(rect("#111827") + arrow + text("back", 72, 118, 24, "#9ca3af", 700));
+	if (key.icon === "back") return svg(rect("#111827") + glyph(BACK, 72, 48, 84, "#e5e7eb", 8) + text("back", 72, 118, 24, "#9ca3af", 700));
 	const counts =
 		key.waiting > 0
 			? text(`${key.waiting} need you`, 72, 100, 20, frame.blinkOn ? "#ffb020" : "#ffe2a8", 800)
@@ -324,6 +323,8 @@ const HISTORY = "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M12 
 const CYCLE = "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5";
 /** A door with an arrow leaving it: exit. */
 const EXIT = "M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4 M8 7l-5 5 5 5 M3 12h12";
+/** An arrow pointing left: back. */
+const BACK = "M19 12H5 M12 19l-7-7 7-7";
 /** A folder. */
 const FOLDER = "M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z";
 
