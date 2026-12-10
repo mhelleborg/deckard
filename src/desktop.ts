@@ -1,8 +1,13 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
-/** What the Claude desktop app knows about a Claude Code session it hosts. */
-export type DesktopSession = { desktopId: string; title?: string; archived: boolean };
+import type { TurnSummary } from "./sessions.js";
+
+/**
+ * What the Claude desktop app knows about a Claude Code session it hosts. `summary`: the app's own one-line summary
+ * of the latest turn (postTurnSummary), when it is for the session's latest reply.
+ */
+export type DesktopSession = { desktopId: string; title?: string; archived: boolean; summary?: TurnSummary };
 
 const ROOT = path.join(process.env.APPDATA ?? "", "Claude", "claude-code-sessions");
 const RESCAN_MS = 5000;
@@ -39,13 +44,25 @@ export class DesktopSessions {
 				this.#mtimes.set(file, mtimeMs);
 				const rec = JSON.parse(await readFile(file, "utf8"));
 				if (typeof rec.sessionId !== "string") continue;
-				const entry: DesktopSession = { desktopId: rec.sessionId, title: rec.title || undefined, archived: !!rec.isArchived };
+				const entry: DesktopSession = { desktopId: rec.sessionId, title: rec.title || undefined, archived: !!rec.isArchived, summary: turnSummary(rec) };
 				for (const cli of [rec.cliSessionId, rec.lastAssistantCliSessionId]) if (typeof cli === "string") this.#byCli.set(cli, entry);
 			} catch {
 				// Unreadable or half-written record: try again next scan.
 			}
 		}
 	}
+}
+
+/** The record's turn summary, if it describes the latest reply (an older one would be about an earlier turn). */
+export function turnSummary(rec: Record<string, unknown>): TurnSummary | undefined {
+	const sum = rec.postTurnSummary as Record<string, unknown> | undefined;
+	if (!sum || typeof sum !== "object") return undefined;
+	const uuid = typeof sum.summarizes_uuid === "string" ? sum.summarizes_uuid : rec.postTurnSummaryFor;
+	const detail = typeof sum.status_detail === "string" ? sum.status_detail.trim() : "";
+	if (typeof uuid !== "string" || !detail || (typeof rec.lastAssistantUuid === "string" && rec.lastAssistantUuid !== uuid)) return undefined;
+	const category = typeof sum.status_category === "string" ? sum.status_category : undefined;
+	const needsAction = typeof sum.needs_action === "string" && sum.needs_action.trim() ? sum.needs_action.trim() : undefined;
+	return { uuid, detail, category, needsAction };
 }
 
 async function listRecords(): Promise<string[]> {

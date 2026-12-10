@@ -59,9 +59,20 @@ async function main() {
 			source: p.source,
 			trigger: p.trigger,
 		};
-		if (p.hook_event_name === "PostToolUse" || p.hook_event_name === "PreToolUse") body.tool_digest = digest(p.tool_input);
-		if (p.hook_event_name === "PreToolUse") body.tool_summary = summary(p.tool_input);
-		if (p.hook_event_name === "UserPromptSubmit" && typeof p.prompt === "string") body.prompt = p.prompt.slice(0, 200);
+		const ev = p.hook_event_name;
+		if (ev === "PostToolUse" || ev === "PreToolUse" || ev === "PostToolUseFailure") body.tool_digest = digest(p.tool_input);
+		if (ev === "PreToolUse" || ev === "PermissionDenied") body.tool_summary = summary(p.tool_input);
+		if (ev === "UserPromptSubmit" && typeof p.prompt === "string") body.prompt = p.prompt.slice(0, 200);
+		// How the turn ended: the closing message (Stop), or the API error (StopFailure).
+		if ((ev === "Stop" || ev === "StopFailure") && typeof p.last_assistant_message === "string") body.last_message = p.last_assistant_message.slice(0, 2000);
+		if (ev === "Stop" && Array.isArray(p.background_tasks)) {
+			body.background_tasks = p.background_tasks.slice(0, 5).map((t) => ({ type: str(t?.type, 40), description: str(t?.description, 120) }));
+			body.background_count = p.background_tasks.length;
+		}
+		if (ev === "PostToolUseFailure" || ev === "StopFailure") body.error = str(p.error, 300);
+		if (ev === "StopFailure") body.error_details = str(p.error_details, 300);
+		if (ev === "PostToolUseFailure") body.is_interrupt = p.is_interrupt === true;
+		if (ev === "PermissionDenied") body.reason = str(p.reason, 300);
 		await fetch(`${base}/event`, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(1500) });
 	} catch {
 		// Deck not running, or it went away: leave everything to the screen.
@@ -75,6 +86,10 @@ function summary(input) {
 		if (typeof input[k] === "string" && input[k].trim()) return input[k].replace(/\s+/g, " ").trim().slice(0, 160);
 	}
 	return undefined;
+}
+
+function str(v, max) {
+	return typeof v === "string" ? v.slice(0, max) : undefined;
 }
 
 // Must match digestToolInput in src/sessions.ts.

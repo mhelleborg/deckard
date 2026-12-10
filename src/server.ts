@@ -1,6 +1,6 @@
 import http from "node:http";
 import type { DeckManager } from "./deck.js";
-import type { AgentEvent, Session, SessionStore } from "./sessions.js";
+import type { AgentEvent, Session, SessionStore, UsageWindow } from "./sessions.js";
 import { SIMULATOR_HTML } from "./simulator.js";
 
 export const DEFAULT_PORT = 47800;
@@ -18,6 +18,7 @@ export type ServerHooks = {
  *
  *   POST /event          lifecycle events from the hook script
  *   POST /prompt         PermissionRequest from the hook script; held open until the deck answers
+ *   POST /usage          plan usage and session cost from the status line script
  *   GET  /state          sessions and counts
  *   GET  /deck?device=   current key images of a device panel ("virtual" always exists)
  *   POST /deck/press     {device, index, long} press a key (simulator, tests)
@@ -79,6 +80,14 @@ export function startServer(store: SessionStore, decks: DeckManager, hooks: Serv
 				return send(res, 200, { decision: d });
 			}
 
+			if (url.pathname === "/usage") {
+				const u = body as Record<string, unknown>;
+				const stats = { cost: num(u.cost), added: num(u.added), removed: num(u.removed) };
+				const usage = { fiveHour: usageWindow(u.five_hour), sevenDay: usageWindow(u.seven_day), at: Date.now() };
+				store.setUsage(usage, typeof u.session_id === "string" ? u.session_id : undefined, Object.values(stats).some((v) => v !== undefined) ? stats : undefined);
+				return send(res, 204);
+			}
+
 			if (url.pathname === "/deck/press") {
 				const { device = "virtual", index, long = false } = body as { device?: string; index: number; long?: boolean };
 				const d = decks.deck(device);
@@ -97,6 +106,19 @@ export function startServer(store: SessionStore, decks: DeckManager, hooks: Serv
 	server.on("error", (err) => hooks.log(`Deckard server error: ${err.message}`));
 	server.listen(port, "127.0.0.1", () => hooks.log(`Deckard listening on http://127.0.0.1:${port}`));
 	return server;
+}
+
+function num(v: unknown): number | undefined {
+	return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+
+/** {pct, resets_at (epoch seconds)} from the status line script. */
+function usageWindow(v: unknown): UsageWindow | undefined {
+	const w = v as { pct?: unknown; resets_at?: unknown } | undefined;
+	const pct = num(w?.pct);
+	if (pct === undefined) return undefined;
+	const resets = num(w?.resets_at);
+	return { pct: Math.max(0, Math.min(100, pct)), resetsAt: resets ? resets * 1000 : undefined };
 }
 
 function isLoopbackHost(host: string | undefined, port: number): boolean {

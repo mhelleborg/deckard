@@ -66,6 +66,7 @@ decks.start();
 setInterval(pruneDeadSessions, 15_000).unref();
 setInterval(watchTranscripts, 1000).unref();
 setInterval(() => void readTranscriptInfo(), 5000).unref();
+setInterval(() => void readTurnSummaries(), 5000).unref();
 void catalog.refresh().then(() => decks.renderAll());
 setInterval(() => void catalog.refresh(), 5 * 60_000).unref();
 void history.refresh().then(() => decks.renderAll());
@@ -96,7 +97,9 @@ async function enrich(ev: { pid?: number; hook_event_name: string }, s: Session)
 	const refreshTitle = ev.hook_event_name === "Stop" || ev.hook_event_name === "UserPromptSubmit";
 	tasks.push(
 		desktop.lookup(s.id, refreshTitle).then((d) => {
-			if (d) store.update(s.id, { desktopId: d.desktopId, title: d.title });
+			if (!d) return;
+			store.update(s.id, { desktopId: d.desktopId, title: d.title });
+			if (d.summary) store.setTurnSummary(s.id, d.summary);
 		}),
 	);
 	await Promise.all(tasks);
@@ -210,6 +213,20 @@ async function readTranscriptInfo(): Promise<void> {
 	for (const id of transcriptSeen.keys()) if (!live.has(id)) transcriptSeen.delete(id);
 }
 
+/**
+ * The desktop app writes a one-line summary of each turn a few seconds after it ends. Look for it while a desktop
+ * session's turn has just ended (the scan only re-reads records that changed).
+ */
+async function readTurnSummaries(): Promise<void> {
+	const now = Date.now();
+	const due = store.list().filter((s) => s.desktopId && (s.status === "done" || s.status === "idle") && s.turnEndedAt && now - s.turnEndedAt < 10 * 60_000);
+	if (due.length === 0) return;
+	for (const s of due) {
+		const d = await desktop.lookup(s.id, true).catch(() => undefined);
+		if (d?.summary) store.setTurnSummary(s.id, d.summary);
+	}
+}
+
 async function appendedConversation(file: string, from: number, to: number): Promise<boolean> {
 	const fh = await open(file, "r");
 	try {
@@ -226,6 +243,7 @@ function restoreState(): void {
 	try {
 		const data = JSON.parse(readFileSync(STATE_FILE, "utf8"));
 		if (Array.isArray(data.sessions)) store.restore(data.sessions);
+		store.restoreUsage(data.usage);
 	} catch {
 		// No saved state yet.
 	}
@@ -234,7 +252,7 @@ function restoreState(): void {
 function saveState(): void {
 	try {
 		mkdirSync(path.dirname(STATE_FILE), { recursive: true });
-		writeFileSync(STATE_FILE, JSON.stringify({ sessions: store.snapshot() }, null, 1));
+		writeFileSync(STATE_FILE, JSON.stringify({ sessions: store.snapshot(), usage: store.usage }, null, 1));
 	} catch (e) {
 		log(`save failed: ${e}`);
 	}

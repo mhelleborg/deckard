@@ -73,7 +73,45 @@ export type Session = {
 	transcriptAt?: number;
 	/** Context window use and how it got there, from the transcript (see transcript.ts). */
 	context?: ContextUse & Partial<ContextInfo>;
+	/** How the last turn ended (cleared when the next one starts). */
+	outcome?: Outcome;
+	/** The desktop app turn summary last taken (its message uuid), so an old summary is never shown for a new turn. */
+	summaryFor?: string;
+	/** The turn ended on an API error (StopFailure): a short label for the key and the error text. */
+	error?: { label: string; text?: string };
+	/** Main-agent tool calls that failed in a row this turn (PostToolUseFailure), and the last error. */
+	failures?: { count: number; tool: string; error?: string };
+	/** Tool calls auto mode refused this turn (PermissionDenied): how many, and the last one. */
+	denied?: { count: number; tool: string; summary?: string; reason?: string };
+	/** Background work still running when the turn ended (Stop): shells, subagents, monitors. */
+	background?: { count: number; tasks: { type?: string; description?: string }[] };
+	/** From the status line (terminal sessions): what the session has cost and the lines it changed. */
+	stats?: SessionStats;
 };
+
+/**
+ * How a turn ended. `summary` is one short line for the key: the desktop app's own turn summary when there is one,
+ * else the first sentence of the closing message. `detail` is the closing message, for the session menu.
+ */
+export type Outcome = {
+	summary: string;
+	detail?: string;
+	/** Desktop app summaries: completed, review_ready, ... */
+	category?: string;
+	/** Desktop app summaries: what the session wants from you, if anything. */
+	needsAction?: string;
+	source: "reply" | "desktop";
+};
+
+/** A desktop app turn summary (postTurnSummary), for the session's latest reply. */
+export type TurnSummary = { uuid: string; detail: string; category?: string; needsAction?: string };
+
+export type SessionStats = { cost?: number; added?: number; removed?: number };
+
+/** One plan limit: percent used and when the window resets (ms since epoch). */
+export type UsageWindow = { pct: number; resetsAt?: number };
+/** Plan usage, account-wide, as the latest status line reported it. */
+export type Usage = { fiveHour?: UsageWindow; sevenDay?: UsageWindow; at: number };
 
 /** An event as sent by the hook script: the Claude Code hook payload, trimmed. */
 export type AgentEvent = {
@@ -100,6 +138,18 @@ export type AgentEvent = {
 	source?: string;
 	/** PreCompact: auto or manual. */
 	trigger?: string;
+	/** Stop: the closing message; StopFailure: the API error text. */
+	last_message?: string;
+	/** Stop: background work still running (the first few) and how many in all. */
+	background_tasks?: { type?: string; description?: string }[];
+	background_count?: number;
+	/** PostToolUseFailure: the tool's error; StopFailure: the error type (rate_limit, server_error, ...). */
+	error?: string;
+	error_details?: string;
+	/** PostToolUseFailure: the person interrupted the tool (Esc). */
+	is_interrupt?: boolean;
+	/** PermissionDenied: why auto mode refused the call. */
+	reason?: string;
 };
 
 /** A working session with no hook event and no transcript write for this long is shown as stalled. */
@@ -113,6 +163,66 @@ export function lastActivity(s: Session): number {
 /** Working, but nothing has happened for a while: a hung command, a dead terminal, a stuck API call. */
 export function isStalled(s: Session, now = Date.now()): boolean {
 	return s.status === "working" && s.prompts.length === 0 && !s.compactingSince && now - lastActivity(s) > STALL_MS;
+}
+
+/** Main-agent tool calls failing in a row before a session counts as struggling. */
+export const STRUGGLE_FAILS = 3;
+
+/** Working, but its last few tool calls all failed: going round in circles. */
+export function isStruggling(s: Session): boolean {
+	return s.status === "working" && s.prompts.length === 0 && (s.failures?.count ?? 0) >= STRUGGLE_FAILS;
+}
+
+/** The turn ended on an API error and nobody has looked yet. */
+export function isFailed(s: Session): boolean {
+	return s.status === "done" && !!s.error;
+}
+
+/** StopFailure error types as a few words for a key. */
+export function errorLabel(error: string | undefined): string {
+	switch (error) {
+		case "rate_limit":
+			return "rate limited";
+		case "authentication_failed":
+		case "oauth_org_not_allowed":
+		case "cloud_credential_error":
+			return "auth failed";
+		case "account_on_hold":
+		case "billing_error":
+			return "billing error";
+		case "invalid_request":
+			return "bad request";
+		case "model_not_found":
+			return "no such model";
+		case "server_error":
+			return "server error";
+		case "max_output_tokens":
+			return "output limit";
+		default:
+			return "API error";
+	}
+}
+
+/** A closing message as plain text: markdown marks, links, code fences and tables taken out, whitespace folded. */
+export function plainReply(text: string): string {
+	return text
+		.replace(/```[\s\S]*?(```|$)/g, " ")
+		.replace(/^\s*\|.*\|\s*$/gm, " ")
+		// Headings are section labels, not sentences: they would run into the text after them.
+		.replace(/^\s{0,3}#{1,6}\s.*$/gm, " ")
+		.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+		.replace(/^\s{0,3}(>|[-*+]|\d+[.)])\s+/gm, "")
+		.replace(/(\*\*|__|`)/g, "")
+		.replace(/(^|[\s(])[*_]([^*_\n]+)[*_](?=[\s).,;:!?]|$)/gm, "$1$2")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+/** The first sentence of a closing message, for the key. */
+export function firstSentence(plain: string, max = 120): string {
+	const m = /^(.+?[.!?])(\s|$)/.exec(plain);
+	const s = (m ? m[1] : plain).replace(/[.]$/, "");
+	return s.length <= max ? s : `${s.slice(0, max - 1).trimEnd()}…`;
 }
 
 /** The decision returned to a PermissionRequest hook, or null to leave it to the screen. */
@@ -131,6 +241,7 @@ type StoreEvents = { change: []; prompt: [Session, Prompt] };
 export class SessionStore extends EventEmitter<StoreEvents> {
 	readonly #sessions = new Map<string, Session>();
 	readonly #waiters = new Map<string, (d: PromptDecision) => void>();
+	#usage: Usage | undefined;
 
 	/** Apply a lifecycle event. Returns the session (undefined if it was removed or the event was ignored). */
 	apply(ev: AgentEvent): Session | undefined {
@@ -153,6 +264,7 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 				s.turnStartedAt = now;
 				s.turnEndedAt = undefined;
 				s.tool = undefined;
+				this.#clearTurn(s);
 				// Skip machine messages (task notifications, command output): they start with a tag.
 				if (!s.firstPrompt && ev.prompt && !ev.prompt.trimStart().startsWith("<")) s.firstPrompt = ev.prompt.replace(/\s+/g, " ").trim().slice(0, 80);
 				this.#clearPrompts(s);
@@ -160,8 +272,13 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 				s.attention = false;
 				s.message = undefined;
 				break;
+			case "PermissionDenied":
+				// Auto mode refused a call. The session carries on (it tries another way), so this is only noted.
+				s.denied = { count: (s.denied?.count ?? 0) + 1, tool: ev.tool_name ?? "tool", summary: ev.tool_summary, reason: ev.reason };
+				break;
 			case "PreToolUse":
 			case "PostToolUse":
+			case "PostToolUseFailure":
 				if (ev.tool_digest) this.#clearPrompts(s, (p) => p.toolName === ev.tool_name && p.digest === ev.tool_digest);
 				if (ev.agent_id) {
 					// A subagent's tool call: activity, and it may resolve a prompt, but it says nothing about the main
@@ -173,9 +290,25 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 					}
 					break;
 				}
+				s.error = undefined;
 				if (ev.hook_event_name === "PreToolUse" && ev.tool_name) {
 					s.tool = { name: ev.tool_name, summary: ev.tool_summary, since: now };
 				} else if (s.tool?.name === ev.tool_name) s.tool = undefined;
+				if (ev.hook_event_name === "PostToolUse") s.failures = undefined;
+				if (ev.hook_event_name === "PostToolUseFailure") {
+					if (ev.is_interrupt) {
+						// Esc while a tool ran: the turn is over (no Stop follows an interrupt), and the person is right there.
+						this.#clearPrompts(s);
+						s.tool = undefined;
+						s.failures = undefined;
+						s.turnEndedAt = now;
+						s.status = "idle";
+						s.attention = false;
+						s.message = undefined;
+						break;
+					}
+					s.failures = { count: (s.failures?.count ?? 0) + 1, tool: ev.tool_name ?? "tool", error: firstLine(ev.error) };
+				}
 				s.turnStartedAt ??= now;
 				if (s.prompts.length === 0) {
 					s.status = "working";
@@ -201,13 +334,32 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 			case "SubagentStop":
 				if (ev.agent_id) s.subagents = s.subagents?.filter((a) => a.id !== ev.agent_id);
 				break;
-			case "Stop":
+			case "Stop": {
 				this.#clearPrompts(s);
 				s.tool = undefined;
 				s.turnEndedAt = now;
 				s.status = "done";
 				s.attention = true;
 				s.message = undefined;
+				s.error = undefined;
+				s.failures = undefined;
+				const plain = ev.last_message ? plainReply(ev.last_message) : "";
+				// A desktop summary that came in first (it is written for the reply) keeps its line; the message adds detail.
+				if (plain) s.outcome = s.outcome?.source === "desktop" ? { ...s.outcome, detail: plain } : { summary: firstSentence(plain), detail: plain, source: "reply" };
+				const count = ev.background_count ?? ev.background_tasks?.length ?? 0;
+				s.background = count > 0 ? { count, tasks: ev.background_tasks ?? [] } : undefined;
+				break;
+			}
+			case "StopFailure":
+				// The turn ended on an API error: rate limit, overload, auth. It needs a look, and maybe a retry.
+				this.#clearPrompts(s);
+				s.tool = undefined;
+				s.turnEndedAt = now;
+				s.status = "done";
+				s.attention = true;
+				s.message = undefined;
+				s.outcome = undefined;
+				s.error = { label: errorLabel(ev.error), text: ev.last_message?.trim() || ev.error_details || ev.error };
 				break;
 			default:
 				break;
@@ -296,6 +448,38 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 		this.emit("change");
 	}
 
+	/**
+	 * A desktop app turn summary. Taken only once per summary, and only while the session is not mid-turn, so a summary
+	 * of an earlier reply never lands on a new turn.
+	 */
+	setTurnSummary(id: string, sum: TurnSummary): void {
+		const s = this.#sessions.get(id);
+		if (!s || !sum.detail || sum.uuid === s.summaryFor || s.status === "working" || s.status === "waiting") return;
+		s.summaryFor = sum.uuid;
+		s.outcome = { summary: sum.detail, detail: s.outcome?.detail, category: sum.category, needsAction: sum.needsAction || undefined, source: "desktop" };
+		this.emit("change");
+	}
+
+	/** Plan usage and a session's cost and line counts, from the status line. */
+	setUsage(usage: Usage | undefined, id?: string, stats?: SessionStats): void {
+		let changed = false;
+		if (usage && (usage.fiveHour || usage.sevenDay)) {
+			const was = this.#usage;
+			this.#usage = usage;
+			changed = JSON.stringify({ ...was, at: 0 }) !== JSON.stringify({ ...usage, at: 0 });
+		}
+		const s = id ? this.#sessions.get(id) : undefined;
+		if (s && stats && JSON.stringify(stats) !== JSON.stringify(s.stats)) {
+			s.stats = stats;
+			changed = true;
+		}
+		if (changed) this.emit("change");
+	}
+
+	get usage(): Usage | undefined {
+		return this.#usage;
+	}
+
 	setBrief(id: string, brief: Brief | undefined): void {
 		const s = this.#sessions.get(id);
 		if (!s) return;
@@ -320,22 +504,27 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 		return this.#sessions.get(id);
 	}
 
-	counts(now = Date.now()): { waiting: number; done: number; working: number; stalled: number; total: number; prompts: number; briefs: number } {
-		let waiting = 0, done = 0, working = 0, stalled = 0, prompts = 0, briefs = 0;
+	counts(now = Date.now()): { waiting: number; done: number; failed: number; working: number; stalled: number; total: number; prompts: number; briefs: number } {
+		let waiting = 0, done = 0, failed = 0, working = 0, stalled = 0, prompts = 0, briefs = 0;
 		for (const s of this.#sessions.values()) {
 			if (s.status === "waiting") waiting++;
+			else if (s.status === "done" && s.attention && s.error) failed++;
 			else if (s.status === "done" && s.attention) done++;
-			else if (isStalled(s, now)) stalled++;
+			else if (isStalled(s, now) || isStruggling(s)) stalled++;
 			else if (s.status === "working") working++;
 			prompts += s.prompts.length;
 			if (s.brief?.status === "ready" && !s.brief.seen) briefs++;
 		}
-		return { waiting, done, working, stalled, total: this.#sessions.size, prompts, briefs };
+		return { waiting, done, failed, working, stalled, total: this.#sessions.size, prompts, briefs };
 	}
 
 	/** Serializable state (open prompts are not persisted: their hooks do not survive a restart). */
 	snapshot(): Session[] {
 		return this.list().map((s) => ({ ...s, prompts: [] }));
+	}
+
+	restoreUsage(usage: Usage | undefined): void {
+		if (usage && typeof usage.at === "number") this.#usage = usage;
 	}
 
 	restore(sessions: Session[]): void {
@@ -384,6 +573,15 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 		return s;
 	}
 
+	/** What belongs to one turn: how it ended, and what went wrong along the way. */
+	#clearTurn(s: Session): void {
+		s.outcome = undefined;
+		s.error = undefined;
+		s.failures = undefined;
+		s.denied = undefined;
+		s.background = undefined;
+	}
+
 	#clearPrompts(s: Session, match: (p: Prompt) => boolean = () => true): void {
 		const gone = s.prompts.filter(match);
 		if (gone.length === 0) return;
@@ -396,6 +594,11 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 		this.#waiters.delete(promptId);
 		resolve?.(decision);
 	}
+}
+
+function firstLine(text: string | undefined): string | undefined {
+	const line = text?.split(/\r?\n/).find((l) => l.trim())?.trim();
+	return line ? line.slice(0, 160) : undefined;
 }
 
 /** Stable digest of a tool input, shared with the hook script so PostToolUse can be matched to its prompt. */

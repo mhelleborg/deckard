@@ -1,5 +1,5 @@
-import { isStalled, lastActivity, type Session } from "./sessions.js";
-import { duration, formatTokens, toneOf, turnsLeft, type KeyModel, type Tone } from "./view.js";
+import { isFailed, isStalled, isStruggling, lastActivity, type Session } from "./sessions.js";
+import { duration, formatTokens, toneOf, turnsLeft, type Gauge, type KeyModel, type Tone } from "./view.js";
 import { eye } from "./logo.js";
 
 /** Animation state shared by all keys: blink phase, a frame counter for "working" motion, and the time. */
@@ -20,6 +20,7 @@ const TONES: Record<Tone, { bg: string; fg: string; accent: string }> = {
 	waiting: { bg: "#7a4b00", fg: "#fff4e0", accent: "#ffb020" },
 	done: { bg: "#03200f", fg: "#dcfce7", accent: "#3ddc84" },
 	stalled: { bg: "#260814", fg: "#ffe4ea", accent: "#ff5c93" },
+	failed: { bg: "#2e0707", fg: "#fff1f1", accent: "#ff4545" },
 	allow: { bg: "#05240f", fg: "#ecfdf3", accent: "#4ade80" },
 	deny: { bg: "#2b0808", fg: "#fef2f2", accent: "#ff5c5c" },
 	neutral: { bg: "#0d1218", fg: "#eef2f6", accent: "#8b9bb0" },
@@ -50,7 +51,7 @@ export function renderKey(key: KeyModel, frame: Frame): string {
 		case "restoreFolder":
 			return renderRestoreFolder(key);
 		case "diff":
-			return renderDiff();
+			return renderDiff(key.stats);
 		case "context":
 			return renderContext(key.context);
 		case "group":
@@ -105,11 +106,16 @@ export function sessionStatus(s: Session, now: number): string {
 			return "needs you";
 		case "working": {
 			if (isStalled(s, now)) return `stalled ${duration(now - lastActivity(s))}`;
+			if (isStruggling(s)) return `${s.failures!.count}× failed`;
 			const took = s.turnStartedAt ? ` ${duration(now - s.turnStartedAt)}` : "";
 			return s.tool ? `${shortTool(s.tool.name)}${took}` : `working${took}`;
 		}
-		case "done":
+		case "done": {
+			if (isFailed(s)) return s.error!.label;
+			if (s.outcome?.needsAction) return "your call";
+			if (s.background) return `done · ${s.background.count} bg`;
 			return s.turnStartedAt && s.turnEndedAt ? `done ${duration(s.turnEndedAt - s.turnStartedAt)}` : "done";
+		}
 		case "idle":
 			return "idle";
 	}
@@ -157,9 +163,12 @@ function renderSession(s: Session, frame: Frame, inGroup = false, hint?: "screen
 
 	const top = s.worktree ? (inGroup ? s.worktree : `${s.project} · ${s.worktree}`) : s.project;
 	const agents = s.subagents?.length ?? 0;
-	const lines = wrap(sessionLabel(s), 11, 3);
-	const nameSize = lines.length > 2 ? 21 : 24;
-	const nameTop = lines.length > 2 ? 60 : 66;
+	// A finished turn nobody has looked at yet: the title shrinks to one line and what happened goes under it.
+	const outcome = !hint && s.status === "done" && s.attention && !s.error ? (s.outcome?.needsAction ?? s.outcome?.summary) : undefined;
+	const lines = outcome ? wrap(sessionLabel(s), 12, 1) : wrap(sessionLabel(s), 11, 3);
+	const nameSize = outcome ? 20 : lines.length > 2 ? 21 : 24;
+	const nameTop = outcome ? 58 : lines.length > 2 ? 60 : 66;
+	const outcomeLines = outcome ? wrap(outcome, 15, 2).map((l, i) => text(l, 72, 84 + i * 21, 17, tone.fg, 500)).join("") : "";
 
 	// Attention: a white diamond with a halo in the status colour.
 	const dot =
@@ -180,6 +189,7 @@ function renderSession(s: Session, frame: Frame, inGroup = false, hint?: "screen
 			subagentBadge(agents, badgeRight, tone.fg) +
 			dot +
 			lines.map((l, i) => text(l, 72, nameTop + i * (nameSize + 3), nameSize, tone.fg, 700)).join("") +
+			outcomeLines +
 			(briefReady(s) && !hint ? `<rect x="0" y="${S - 6}" width="${S}" height="6" fill="${VIOLET.accent}"/>` : "") +
 			text(ellipsis(status, 14), 72, 132, 18, statusColor, 700),
 	);
@@ -253,6 +263,17 @@ function renderGroup(project: string, sessions: Session[], frame: Frame): string
 	);
 }
 
+/** Colour for plan usage: calm, amber from 70%, red from 90%. */
+function usageColor(f: number): string {
+	return f >= 0.9 ? "#f87171" : f >= 0.7 ? "#fbbf24" : "#7dd3fc";
+}
+
+/** A thin bar along the bottom of a key: how much of the plan's fullest window is used. */
+function usageBar(g: Gauge): string {
+	const f = Math.min(1, Math.max(0, g.fraction));
+	return `<rect x="0" y="${S - 6}" width="${S}" height="6" fill="#00000088"/><rect x="0" y="${S - 6}" width="${Math.max(3, Math.round(S * f))}" height="6" fill="${usageColor(f)}"/>`;
+}
+
 function renderNav(key: Extract<KeyModel, { kind: "nav" }>, frame: Frame): string {
 	if (key.icon === "back") return svg(rect(BASE) + outline(STEEL, 2, false) + glyph(BACK, 72, 50, 80, "#e5e9ef", 8) + label("back", 72, 120, 20, "#8b9bb0"));
 	// Home's key 0: the Deckard eye, its iris in the colour of what most needs you, with exit marked in the corner.
@@ -263,13 +284,15 @@ function renderNav(key: Extract<KeyModel, { kind: "nav" }>, frame: Frame): strin
 			: key.done > 0
 				? text(`${key.done} done`, 72, 104, 20, "#3ddc84", 700)
 				: label("all clear", 72, 104, 17, "#6b7d90");
+	// With plan usage known, the line under the counts shows it instead of "exit" (the corner glyph still says exit).
+	const bottom = key.usage ? text(key.usage.text, 72, 128, 16, usageColor(key.usage.fraction), 700) + usageBar(key.usage) : label("exit", 72, 130, 15, "#6b7d90");
 	return svg(
 		rect(BASE) +
 			outline(key.waiting > 0 ? "#ffb020" : "#22d3ee", 2, key.waiting > 0 && frame.blinkOn) +
 			eye(72, 48, 118, { id: "h", iris, core: key.waiting > 0 && frame.blinkOn ? "#fff1c2" : undefined, arcs: false }) +
 			glyph(EXIT, 124, 18, 18, "#6b7d90", 2.5) +
 			counts +
-			label("exit", 72, 130, 15, "#6b7d90"),
+			bottom,
 	);
 }
 
@@ -510,7 +533,8 @@ function renderContext(c: NonNullable<Extract<KeyModel, { kind: "context" }>["co
 }
 
 /** Session menu: open a page with the session's uncommitted changes. */
-function renderDiff(): string {
+function renderDiff(stats?: { added?: number; removed?: number }): string {
+	const lines = stats && (stats.added || stats.removed) ? `+${stats.added ?? 0} −${stats.removed ?? 0}` : undefined;
 	return svg(
 		rect(BASE) +
 			outline(STEEL, 2, false) +
@@ -519,7 +543,7 @@ function renderDiff(): string {
 			`<rect x="38" y="50" width="68" height="12" rx="3" fill="#4a1d1d"/><path d="M44 56 h10" stroke="#f87171" stroke-width="3"/>` +
 			`<rect x="38" y="70" width="68" height="12" rx="3" fill="#15402a"/><path d="M44 76 h10 M49 71 v10" stroke="#4ade80" stroke-width="3"/>` +
 			text("Diff", 72, 120, 24, "#f3f4f6", 800) +
-			text("changes", 72, 138, 15, "#9ca3af", 700),
+			(lines ? text(lines, 72, 138, 15, "#9ca3af", 700, "middle", MONO) : text("changes", 72, 138, 15, "#9ca3af", 700)),
 	);
 }
 
@@ -533,7 +557,6 @@ function renderScreen(): string {
 			label("screen", 72, 128, 18, "#8b9bb0"),
 	);
 }
-
 
 function renderSubmit(enabled: boolean, label: string): string {
 	const tone = enabled ? TONES.allow : TONES.idle;
@@ -719,7 +742,23 @@ function svgView(body: string, x: number, y: number): string {
 }
 
 /** Inbox key (for the user's own profile): sessions needing you, at a glance. */
-export function renderInbox(c: { waiting: number; done: number; working: number; stalled?: number; total: number; briefs?: number }, frame: Frame): string {
+export function renderInbox(
+	c: { waiting: number; done: number; failed?: number; working: number; stalled?: number; total: number; briefs?: number },
+	frame: Frame,
+	usage?: Gauge,
+): string {
+	const image = inboxFace(c, frame, usage);
+	if (!usage) return image;
+	// Plan usage: a bar along the bottom in every state (the idle face also says it in words).
+	const doc = decodeURIComponent(image.slice("data:image/svg+xml,".length));
+	return `data:image/svg+xml,${encodeURIComponent(doc.replace("</svg>", `${usageBar(usage)}</svg>`))}`;
+}
+
+function inboxFace(
+	c: { waiting: number; done: number; failed?: number; working: number; stalled?: number; total: number; briefs?: number },
+	frame: Frame,
+	usage?: Gauge,
+): string {
 	const on = frame.blinkOn;
 	// Something to report: the eye shrinks to the top, its iris in the state's colour, over a count and a label.
 	const report = (bg: string, accent: string, fg: string, count: string, what: string, pulse: boolean, glowing = pulse) =>
@@ -731,10 +770,18 @@ export function renderInbox(c: { waiting: number; done: number; working: number;
 				label(what, 72, 126, what.length > 8 ? 15 : 17, accent),
 		);
 	if (c.waiting > 0) return report(on ? "#7a4b00" : "#2a1800", "#ffb020", "#fff4e0", String(c.waiting), "need you", true, on);
+	if (c.failed) return report(TONES.failed.bg, TONES.failed.accent, TONES.failed.fg, String(c.failed), "failed", false);
 	if (c.briefs) return report(on ? "#4c1d95" : VIOLET.dim, VIOLET.accent, "#ffffff", String(c.briefs), c.briefs === 1 ? "brief ready" : "briefs", true, on);
 	if (c.done > 0) return report(TONES.done.bg, TONES.done.accent, TONES.done.fg, String(c.done), "done", false);
 	if (c.stalled) return report(TONES.stalled.bg, TONES.stalled.accent, TONES.stalled.fg, String(c.stalled), "stalled", false);
 	// All clear: the full logo with a calm cyan iris.
 	const sub = c.working > 0 ? `${c.working} working` : c.total > 0 ? `${c.total} idle` : "no sessions";
-	return svg(rect(BASE) + outline("#22d3ee", 2, false) + eye(72, 58, 124, { id: "i", iris: "#22d3ee", core: "#e6fdff" }) + label(sub, 72, 128, 16, "#8b9bb0"));
+	return svg(
+		rect(BASE) +
+			outline("#22d3ee", 2, false) +
+			eye(72, usage ? 52 : 58, usage ? 116 : 124, { id: "i", iris: "#22d3ee", core: "#e6fdff" }) +
+			(usage
+				? label(sub, 72, 112, 15, "#8b9bb0") + text(usage.text, 72, 130, 16, usageColor(usage.fraction), 700)
+				: label(sub, 72, 128, 16, "#8b9bb0")),
+	);
 }

@@ -3,7 +3,7 @@ import type { KnownProject } from "./catalog.js";
 import type { PastSession } from "./history.js";
 import { isAnimated, renderInbox, renderKey, type Frame } from "./render.js";
 import type { PromptDecision, Session, SessionStore } from "./sessions.js";
-import { answersFor, buildView, HOME, isStale, soleOpenPrompt, type Cell, type Layout, type Nav } from "./view.js";
+import { answersFor, buildView, HOME, isStale, soleOpenPrompt, usageGauge, type Cell, type Layout, type Nav } from "./view.js";
 
 /** Something that can show an image: a Stream Deck key, or a simulated one. */
 export interface KeySink {
@@ -95,7 +95,7 @@ export class DeckController {
 	render(frame: Frame, force = false): void {
 		const sessions = this.host.store.list();
 		if (isStale(sessions, this.nav)) this.nav = this.nav.view === "prompt" ? this.nav.from : HOME;
-		this.#cells = buildView(sessions, this.nav, this.layout, frame.now ?? Date.now(), this.host.projects(), this.host.history());
+		this.#cells = buildView(sessions, this.nav, this.layout, frame.now ?? Date.now(), this.host.projects(), this.host.history(), this.host.store.usage);
 		for (const [i, { sink }] of this.#keys) {
 			const cell = this.#cells[i] ?? { key: { kind: "empty" as const } };
 			if (!force && this.#last.has(i) && !isAnimated(cell.key) && this.#lastModel.get(i) === modelKey(cell)) continue;
@@ -416,7 +416,8 @@ export class DeckManager {
 
 	#renderInbox(force = false): void {
 		if (this.#inbox.size === 0) return;
-		const image = renderInbox(this.host.store.counts(this.#frame.now), this.#frame);
+		const now = this.#frame.now ?? Date.now();
+		const image = renderInbox(this.host.store.counts(now), this.#frame, usageGauge(this.host.store.usage, now));
 		for (const k of this.#inbox.values()) {
 			if (!force && k.last === image) continue;
 			k.last = image;

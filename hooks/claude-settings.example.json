@@ -1,15 +1,19 @@
 {
+	"statusLine": { "type": "command", "command": "node X:/git/deckard/hooks/deckard-statusline.mjs" },
 	"hooks": {
 		"SessionStart": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
 		"UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
 		"PermissionRequest": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs", "timeout": 600 }] }],
 		"PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
 		"PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
+		"PostToolUseFailure": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
+		"PermissionDenied": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
 		"SubagentStart": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
 		"SubagentStop": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
 		"PreCompact": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
 		"Notification": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
 		"Stop": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
+		"StopFailure": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }],
 		"SessionEnd": [{ "hooks": [{ "type": "command", "command": "node X:/git/deckard/hooks/deckard-hook.mjs" }] }]
 	}
 }

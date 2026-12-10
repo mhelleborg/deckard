@@ -7,7 +7,9 @@ Sessions that need you blink amber, finished ones turn green, and you can answer
 multiple-choice questions straight from the keys, without hunting for the right window.
 
 - **See everything at a glance.** One key per session: what it is running (`Bash 3m`), how full its context window
-  is, whether subagents are busy, whether it has stalled.
+  is, whether subagents are busy, whether it has stalled or keeps failing.
+- **Know what happened.** A finished key says how the turn ended ("pushed main; 63 tests green"), turns red on an
+  API error such as a rate limit, and your plan usage (5-hour and weekly) sits on the Inbox key.
 - **Answer from the deck.** Yes / Always / No for permission prompts, one key per option for questions. The
   on-screen dialog stays live; whichever answers first wins.
 - **Jump to the session.** Press a key to bring its window to the front: the Claude desktop app, the right Windows
@@ -45,6 +47,9 @@ Built for the Stream Deck MK.2 (5x3 keys) on Windows.
    [`hooks/claude-settings.example.json`](hooks/claude-settings.example.json) into your `~/.claude/settings.json`,
    replacing `X:/git/deckard` with the folder you cloned into. Keep the `"timeout": 600` on `PermissionRequest`:
    that is how long a prompt can wait for the deck. Sessions started after this show up on the deck.
+   The example also sets `statusLine`, which is how the deck learns your plan usage. If you already have a status
+   line, keep it by putting its command after `--`:
+   `node X:/git/deckard/hooks/deckard-statusline.mjs -- <your status line command>`.
 4. **Put the Inbox key in your own profile.** In the Stream Deck app, drag **Deckard → Inbox** onto any key.
 
 The hook is harmless when the plugin is not running: it exits at once and Claude Code carries on as usual.
@@ -65,17 +70,22 @@ Each session has a key, and sessions keep their key, so you learn where things a
 |---|---|
 | amber, blinking | needs you: a permission prompt or a question |
 | green with a diamond | finished, and you have not looked yet |
+| red with a diamond | the turn ended on an API error (rate limit, server error, ...) |
 | cyan | working |
-| rose | stalled: working, but nothing has happened for 5 minutes |
+| rose | stalled (working, but nothing has happened for 5 minutes) or struggling (its last 3 tool calls failed) |
 | grey | idle |
 
 The key also shows the running tool and how long the turn has taken (`Bash 3m`, `done 12m`, `compacting`), a thin
-bar for how full the context window is (amber from 70%, red from 85%), and a badge when subagents are running. With
+bar for how full the context window is (amber from 70%, red from 85%), and a badge when subagents are running.
+Until you look at a finished session, its key also says what happened: the Claude desktop app's one-line summary of
+the turn, or the first sentence of the session's closing message. `your call` means it wants something from you;
+`done · 2 bg` means work it started in the background is still running. With
 more sessions than keys, sessions are grouped into project folders (worktrees count as their repository).
 
 - **Press** a session: opens its prompt if one is waiting, or its new brief, otherwise brings its window to the front.
 - **Hold** a session (about a third of a second): opens its menu with **Brief**, **Focus**, **Diff** and **Context**, plus
-  **Answer** while a prompt is open. The bottom row says what the session is doing right now.
+  **Answer** while a prompt is open. The bottom row says what the session is doing right now (including calls that
+  keep failing and calls auto mode blocked), or how its last turn ended: the whole closing message, or the error.
 - **New session** (bottom right): pick a project folder to start `claude` there in a new Windows Terminal tab. The
   number on a folder is how many sessions already run there. Hold a folder to resume one of its past sessions instead.
 - **Restore session** (next to New session): past sessions that are not running, newest first, across all folders.
@@ -110,6 +120,13 @@ last hour. For long Claude desktop app sessions it costs about as much as readin
 (around $2 for a very long session). The page's footer says what it cost.
 
 Briefs are kept in `~/.deckard/briefs`: the latest one per session, and those of ended sessions for a day.
+
+### Plan usage
+
+With the status line set up (see Install), the Inbox key and the Exit key on the Deckard panel show how much of your
+plan you have used: `5h 41% · 7d 12%`, with a bar along the bottom (amber from 70%, red from 90%). Once the 5-hour
+window is 70% used, the time until it resets is shown instead of the weekly figure. The status line comes from
+terminal sessions; sessions in the Claude desktop app may not report it.
 
 ### Diff and Context
 

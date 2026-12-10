@@ -1,7 +1,7 @@
 import type { Brief } from "./brief.js";
 import { isInside, type KnownProject } from "./catalog.js";
 import type { PastSession } from "./history.js";
-import { isStalled, lastActivity, prettyTool, type Prompt, type PromptQuestion, type Session } from "./sessions.js";
+import { isFailed, isStalled, isStruggling, lastActivity, prettyTool, type Prompt, type PromptQuestion, type Session, type SessionStats, type Usage } from "./sessions.js";
 
 /** Where the user is in the Deckard panel. */
 export type Nav =
@@ -22,7 +22,10 @@ export type ListNav = Extract<Nav, { view: "home" | "group" }>;
 
 export const HOME: Nav = { view: "home", page: 0 };
 
-export type Tone = "idle" | "working" | "waiting" | "done" | "stalled" | "allow" | "deny" | "neutral" | "accent";
+export type Tone = "idle" | "working" | "waiting" | "done" | "stalled" | "failed" | "allow" | "deny" | "neutral" | "accent";
+
+/** Plan usage as a key shows it: a few words, and how full the fullest window is (0..1). */
+export type Gauge = { text: string; fraction: number };
 
 /** What a key shows. Rendering lives in render.ts. */
 export type KeyModel =
@@ -40,12 +43,12 @@ export type KeyModel =
 	| { kind: "filter"; folder?: string; count: number }
 	/** A choice in the restore folder picker: a folder with past sessions, or all of them (no name). */
 	| { kind: "restoreFolder"; name?: string; parent?: string; count: number; selected: boolean }
-	/** The session menu's Diff key. */
-	| { kind: "diff" }
+	/** The session menu's Diff key, with the lines the session changed when the status line reports them. */
+	| { kind: "diff"; stats?: SessionStats }
 	/** The session menu's Context key: how full the window is, how it got there, how long it will last. */
 	| { kind: "context"; context: NonNullable<Session["context"]> }
 	| { kind: "group"; project: string; sessions: Session[] }
-	| { kind: "nav"; icon: "exit" | "back"; waiting: number; done: number }
+	| { kind: "nav"; icon: "exit" | "back"; waiting: number; done: number; usage?: Gauge }
 	| { kind: "page"; page: number; pages: number }
 	/** One slice of a text banner spread over several keys. */
 	| { kind: "banner"; id: string; heading?: string; corner?: string; text: string; slice: number; slices: number; rows: number; tone: Tone; mono?: boolean }
@@ -97,11 +100,11 @@ export type Layout = { columns: number; rows: number };
 const EMPTY: Cell = { key: { kind: "empty" } };
 
 /** Lay out the current view over a device's keys (reading order). */
-export function buildView(sessions: Session[], nav: Nav, layout: Layout, now = Date.now(), projects: KnownProject[] = [], history: PastSession[] = []): Cell[] {
+export function buildView(sessions: Session[], nav: Nav, layout: Layout, now = Date.now(), projects: KnownProject[] = [], history: PastSession[] = [], usage?: Usage): Cell[] {
 	const size = layout.columns * layout.rows;
 	switch (nav.view) {
 		case "home":
-			return homeView(sessions, nav.page, size);
+			return homeView(sessions, nav.page, size, usageGauge(usage, now));
 		case "group":
 			return groupView(sessions, nav.project, nav.page, size);
 		case "projects":
@@ -112,13 +115,13 @@ export function buildView(sessions: Session[], nav: Nav, layout: Layout, now = D
 			return restoreFoldersView(sessions, resumable(sessions, history), projects, nav.folder, nav.page, size);
 		case "session": {
 			const session = sessions.find((s) => s.id === nav.sessionId);
-			if (!session) return buildView(sessions, nav.from, layout, now, projects, history);
+			if (!session) return buildView(sessions, nav.from, layout, now, projects, history, usage);
 			return sessionView(session, layout, now);
 		}
 		case "prompt": {
 			const session = sessions.find((s) => s.id === nav.sessionId);
 			const prompt = session?.prompts.find((p) => p.id === nav.promptId);
-			if (!session || !prompt) return buildView(sessions, nav.from, layout, now, projects, history);
+			if (!session || !prompt) return buildView(sessions, nav.from, layout, now, projects, history, usage);
 			return promptView(session, prompt, nav, layout, now);
 		}
 	}
@@ -144,8 +147,8 @@ function counts(sessions: Session[]) {
 }
 
 /** Home: exit, the sessions, and (last keys) the ways to resume a past session and to start a new one. */
-function homeView(sessions: Session[], page: number, size: number): Cell[] {
-	const nav: Cell = { key: { kind: "nav", icon: "exit", ...counts(sessions) }, press: { type: "exit" } };
+function homeView(sessions: Session[], page: number, size: number, usage?: Gauge): Cell[] {
+	const nav: Cell = { key: { kind: "nav", icon: "exit", ...counts(sessions), usage }, press: { type: "exit" } };
 	const tail: Cell[] = [];
 	if (size >= 6) tail.push({ key: { kind: "restore" }, press: { type: "restore" } });
 	if (size >= 4) tail.push({ key: { kind: "projects" }, press: { type: "projects" } });
@@ -311,36 +314,70 @@ function sessionView(session: Session, layout: Layout, now: number): Cell[] {
 			? "needs you"
 			: isStalled(session, now)
 				? `stalled ${duration(now - lastActivity(session))}`
-				: session.status === "working" && session.turnStartedAt
-					? `working ${duration(now - session.turnStartedAt)}`
-					: session.status;
+				: isStruggling(session)
+					? `${session.failures!.count} fails`
+					: session.status === "working" && session.turnStartedAt
+						? `working ${duration(now - session.turnStartedAt)}`
+						: isFailed(session)
+							? session.error!.label
+							: session.status === "done" && session.outcome?.needsAction
+								? "your call"
+								: session.status;
 	at(0, 0, { key: { kind: "nav", icon: "back", waiting: 0, done: 0 }, press: { type: "back" } });
 	at(0, 1, { key: { kind: "session", session, hint: "screen" }, press: { type: "screen", id: session.id } });
 	banner(0, 2, last, `${session.id}:menu`, label, toneOf(session, now), session.worktree ? `${session.project} · ${session.worktree}` : session.project, status);
 	at(1, 0, briefCell(session, now));
 	at(1, 1, { key: { kind: "screen" }, press: { type: "screen", id: session.id } });
-	if (session.cwd) at(1, 2, { key: { kind: "diff" }, press: { type: "diff", id: session.id } });
+	if (session.cwd) at(1, 2, { key: { kind: "diff", stats: session.stats }, press: { type: "diff", id: session.id } });
 	if (session.prompts[0]) {
 		at(1, 3, { key: { kind: "option", label: "Answer", index: 0, tone: "waiting" }, press: { type: "prompt", id: session.id } });
 	}
 	if (session.context && last >= 4) at(1, last, { key: { kind: "context", context: session.context } });
 	if (layout.rows > 2) {
-		// What the session is waiting on, else what it is doing, else what was asked of it, else where it runs.
+		// What the session is waiting on, else what it is doing, else how its turn ended, else what was asked of it,
+		// else where it runs.
 		const asked = session.firstPrompt && session.firstPrompt !== label ? session.firstPrompt : undefined;
 		const where = session.cwd?.replace(/([\\/])/g, "$1 ");
 		const doing = activityText(session);
-		const detail = session.message ?? doing ?? asked ?? where ?? "";
-		const heading = session.message ? "Message" : doing ? "Now" : asked ? "You asked" : undefined;
-		if (detail) banner(2, 0, last, `${session.id}:detail:${heading}`, detail, "neutral", heading, contextText(session), !session.message && !doing && !asked);
+		const ended = session.status === "working" || session.status === "waiting" ? undefined : resultText(session);
+		const detail = session.message ?? doing ?? ended?.text ?? asked ?? where ?? "";
+		const heading = session.message ? "Message" : doing ? "Now" : ended ? ended.heading : asked ? "You asked" : undefined;
+		const plain = !session.message && !doing && !ended && !asked;
+		if (detail) banner(2, 0, last, `${session.id}:detail:${heading}`, detail, ended?.heading === "Failed" ? "failed" : "neutral", heading, contextText(session), plain);
 	}
 	return cells;
 }
 
-/** What a session is busy with: compaction, the current tool, running subagents. */
+/** How a session's last turn ended: an API error, or its outcome (with any background work still running). */
+export function resultText(s: Session): { heading: string; text: string } | undefined {
+	if (s.error) return { heading: "Failed", text: s.error.text ? `${s.error.label}: ${s.error.text}` : s.error.label };
+	const o = s.outcome;
+	const bg = s.background
+		? `${s.background.count} background task${s.background.count === 1 ? "" : "s"} still running${
+				s.background.tasks.some((t) => t.description) ? ` (${s.background.tasks.map((t) => t.description).filter(Boolean).join("; ")})` : ""
+			}.`
+		: "";
+	if (!o) return bg ? { heading: "Background", text: bg } : undefined;
+	// A desktop summary is the short line; the closing message says more.
+	const body = o.detail ?? o.summary;
+	const text = [o.needsAction ? `Needs you: ${o.needsAction}.` : "", o.source === "desktop" && o.detail ? `${o.summary}.` : "", body, bg].filter(Boolean).join(" ");
+	return { heading: o.needsAction ? "Your call" : "Result", text };
+}
+
+/** What a session is busy with: compaction, the current tool, running subagents, failing calls, refused calls. */
 export function activityText(s: Session): string | undefined {
 	const parts: string[] = [];
 	if (s.compactingSince) parts.push("Compacting the conversation");
 	else if (s.status === "working" && s.tool) parts.push(`${prettyTool(s.tool.name)}${s.tool.summary ? `: ${s.tool.summary}` : ""}`);
+	if (s.status === "working" && s.failures && s.failures.count >= 2) {
+		parts.push(`${s.failures.count} failed in a row: ${prettyTool(s.failures.tool)}${s.failures.error ? ` (${s.failures.error})` : ""}`);
+	}
+	if (s.status === "working" && s.denied) {
+		const what = `${prettyTool(s.denied.tool)}${s.denied.summary ? `: ${s.denied.summary}` : ""}`;
+		// The reason comes as "[Irreversible Local Destruction]": brackets off, so its words can wrap on the keys.
+		const reason = s.denied.reason?.replace(/^\s*\[|\]\s*$/g, "").trim();
+		parts.push(`Auto mode blocked ${s.denied.count === 1 ? what : `${s.denied.count} calls, last ${what}`}${reason ? ` — ${reason}` : ""}`);
+	}
 	const agents = s.subagents ?? [];
 	if (agents.length) {
 		const types = new Map<string, number>();
@@ -385,8 +422,26 @@ export function duration(ms: number): string {
 	return `${Math.floor(min / 60)}h${String(min % 60).padStart(2, "0")}`;
 }
 
+/**
+ * Plan usage for a key: the 5-hour window (with time to reset once it is 70% used) and the weekly one. Windows that
+ * have reset since they were reported are left out, and so is anything over 12 hours old.
+ */
+export function usageGauge(u: Usage | undefined, now: number): Gauge | undefined {
+	if (!u || now - u.at > 12 * 3_600_000) return undefined;
+	const live = (w?: { pct: number; resetsAt?: number }) => (w && !(w.resetsAt && w.resetsAt <= now) ? w : undefined);
+	const five = live(u.fiveHour);
+	const week = live(u.sevenDay);
+	if (!five && !week) return undefined;
+	const parts: string[] = [];
+	if (five) parts.push(`5h ${Math.round(five.pct)}%`);
+	if (five && five.pct >= 70 && five.resetsAt) parts.push(duration(five.resetsAt - now));
+	else if (week) parts.push(`7d ${Math.round(week.pct)}%`);
+	return { text: parts.join(" \u00b7 "), fraction: Math.max(five?.pct ?? 0, week?.pct ?? 0) / 100 };
+}
+
 export function toneOf(s: Session, now = Date.now()): Tone {
-	if (isStalled(s, now)) return "stalled";
+	if (isFailed(s)) return "failed";
+	if (isStalled(s, now) || isStruggling(s)) return "stalled";
 	return s.status === "waiting" ? "waiting" : s.status === "working" ? "working" : s.status === "done" ? "done" : "idle";
 }
 

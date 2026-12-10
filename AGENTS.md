@@ -13,6 +13,7 @@ Windows Terminal tab focus go through a PowerShell helper).
 ```
 hooks/deckard-hook.mjs          Claude Code hook: forwards events; long-polls PermissionRequest for the deck's answer
 hooks/claude-settings.example.json   which hook events to register (users merge this into ~/.claude/settings.json)
+hooks/deckard-statusline.mjs    Claude Code status line: passes plan usage (rate limits) and session cost to the plugin
 src/plugin.ts                   entry point: wiring, persistence (~/.deckard/state.json), pruning, transcript watching
 src/sessions.ts                 SessionStore: sessions, prompts (permission/question), status, attention
 src/view.ts                     pure view engine: Nav + sessions -> Cell[] (KeyModel + Press) per key
