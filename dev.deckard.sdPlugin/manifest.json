@@ -6,13 +6,13 @@
 		{
 			"Name": "Inbox",
 			"UUID": "dev.deckard.inbox",
-			"Icon": "imgs/actions/slot/icon",
+			"Icon": "imgs/actions/inbox/icon",
 			"Tooltip": "How many agent sessions need you. Press to open the Deckard panel.",
 			"Controllers": ["Keypad"],
 			"DisableAutomaticStates": true,
 			"States": [
 				{
-					"Image": "imgs/actions/slot/key",
+					"Image": "imgs/actions/inbox/key",
 					"ShowTitle": false
 				}
 			]

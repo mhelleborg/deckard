@@ -1,29 +1,40 @@
 import { isStalled, lastActivity, type Session } from "./sessions.js";
 import { duration, formatTokens, toneOf, turnsLeft, type KeyModel, type Tone } from "./view.js";
+import { eye } from "./logo.js";
 
 /** Animation state shared by all keys: blink phase, a frame counter for "working" motion, and the time. */
 export type Frame = { blinkOn: boolean; tick: number; now?: number };
 
 const S = 144; // Keys render at 144x144 (the MK.2 shows 72x72; 2x keeps text crisp).
-const FONT = "Segoe UI, Helvetica, Arial, sans-serif";
+// Bahnschrift (a DIN-style face that ships with Windows 10 and 11) matches the logo's wordmark.
+const FONT = "Bahnschrift, Segoe UI, Helvetica, Arial, sans-serif";
 const MONO = "Consolas, Menlo, monospace";
 
+/**
+ * The theme: near-black keys tinted by status, with neon accents. Status hues keep their meaning (amber needs you,
+ * green done, red failed, cyan working); only "needs you" floods the whole key, so it can be seen across a room.
+ */
 const TONES: Record<Tone, { bg: string; fg: string; accent: string }> = {
-	idle: { bg: "#1f2933", fg: "#cbd2d9", accent: "#52606d" },
-	working: { bg: "#0b3c5d", fg: "#e1effe", accent: "#3fa9f5" },
+	idle: { bg: "#0c1117", fg: "#c3ccd6", accent: "#4d5d6e" },
+	working: { bg: "#031b26", fg: "#dff8ff", accent: "#22d3ee" },
 	waiting: { bg: "#7a4b00", fg: "#fff4e0", accent: "#ffb020" },
-	done: { bg: "#14532d", fg: "#e3fcec", accent: "#3ddc84" },
-	stalled: { bg: "#4c1d2b", fg: "#ffe4ea", accent: "#fb7185" },
-	allow: { bg: "#166534", fg: "#ecfdf3", accent: "#4ade80" },
-	deny: { bg: "#7f1d1d", fg: "#fef2f2", accent: "#f87171" },
-	neutral: { bg: "#1f2937", fg: "#f3f4f6", accent: "#9ca3af" },
-	accent: { bg: "#3b2a7a", fg: "#f5f3ff", accent: "#a78bfa" },
+	done: { bg: "#03200f", fg: "#dcfce7", accent: "#3ddc84" },
+	stalled: { bg: "#260814", fg: "#ffe4ea", accent: "#ff5c93" },
+	allow: { bg: "#05240f", fg: "#ecfdf3", accent: "#4ade80" },
+	deny: { bg: "#2b0808", fg: "#fef2f2", accent: "#ff5c5c" },
+	neutral: { bg: "#0d1218", fg: "#eef2f6", accent: "#8b9bb0" },
+	accent: { bg: "#170e38", fg: "#f5f3ff", accent: "#a78bfa" },
 };
+
+/** Base for keys with no status: near-black with a cold tint. */
+const BASE = "#090d12";
+/** Frames of plain keys (navigation, tools). */
+const STEEL = "#3a4a5c";
 
 export function renderKey(key: KeyModel, frame: Frame): string {
 	switch (key.kind) {
 		case "empty":
-			return svg(`<rect width="${S}" height="${S}" fill="#0d1117"/>`);
+			return svg(rect("#05070a") + eye(72, 72, 112, { id: "w", opacity: 0.13, glow: false, iris: "#22d3ee", core: "#22d3ee" }));
 		case "session":
 			return renderSession(key.session, frame, key.inGroup, key.hint);
 		case "projects":
@@ -150,9 +161,10 @@ function renderSession(s: Session, frame: Frame, inGroup = false, hint?: "screen
 	const nameSize = lines.length > 2 ? 21 : 24;
 	const nameTop = lines.length > 2 ? 60 : 66;
 
+	// Attention: a white diamond with a halo in the status colour.
 	const dot =
 		s.attention && (s.status !== "waiting" || frame.blinkOn)
-			? `<circle cx="128" cy="30" r="9" fill="#ffffff" stroke="#000000" stroke-opacity="0.35" stroke-width="3"/>`
+			? `<path d="M128 18 l11 11 l-11 11 l-11 -11 z" fill="${tone.accent}" fill-opacity="0.35"/><path d="M128 21 l8 8 l-8 8 l-8 -8 z" fill="#ffffff"/>`
 			: "";
 
 	// Working: a lighter block slides along the top strip.
@@ -160,7 +172,8 @@ function renderSession(s: Session, frame: Frame, inGroup = false, hint?: "screen
 	const badgeRight = s.attention ? 114 : 138;
 	return svg(
 		rect(bg) +
-			`<rect width="${S}" height="10" fill="${tone.accent}"/>` +
+			outline(tone.accent, s.attention ? 3 : 2, s.attention) +
+			strip(tone.accent) +
 			motion +
 			contextBar(s) +
 			text(ellipsis(top, (s.attention ? 12 : 15) - (agents ? 5 : 0)), 10, 35, 16, s.attention ? "#ffffffaa" : "#ffffff77", 600, "start") +
@@ -189,34 +202,34 @@ function renderBrief(key: Extract<KeyModel, { kind: "brief" }>, frame: Frame): s
 			const a = (frame.tick % 8) * 45;
 			const arc = `<circle cx="72" cy="50" r="26" fill="none" stroke="#3b2a7a" stroke-width="8"/>` +
 				`<path d="M72 24 a26 26 0 0 1 26 26" fill="none" stroke="${VIOLET.accent}" stroke-width="8" stroke-linecap="round" transform="rotate(${a} 72 50)"/>`;
-			return svg(rect(VIOLET.dim) + arc + text("writing", 72, 106, 22, VIOLET.fg, 800) + text(time(key.elapsed), 72, 132, 20, VIOLET.accent, 700));
+			return svg(rect(VIOLET.dim) + outline("#6d28d9", 2, false) + arc + text("writing", 72, 106, 22, VIOLET.fg, 800) + text(time(key.elapsed), 72, 132, 20, VIOLET.accent, 700));
 		}
 		case "ready": {
 			// Lit: bright and pulsing until opened.
 			const on = frame.blinkOn;
 			return svg(
 				rect(on ? "#7c3aed" : VIOLET.bg) +
-					`<rect x="4" y="4" width="136" height="136" rx="16" fill="none" stroke="#ede9fe" stroke-width="${on ? 8 : 4}"/>` +
+					outline("#ede9fe", on ? 6 : 3) +
 					docIcon(51, 16, "#ffffff") +
 					text("Brief ready", 72, 106, 22, "#ffffff", 800) +
 					text("press to open", 72, 130, 16, "#ede9fe", 700),
 			);
 		}
 		case "open":
-			return svg(rect("#3b2a7a") + docIcon(51, 16, VIOLET.accent) + text("Open brief", 72, 106, 22, VIOLET.fg, 800) + text(age, 72, 130, 16, VIOLET.accent, 700));
+			return svg(rect("#24124a") + outline(VIOLET.accent, 2, false) + docIcon(51, 16, VIOLET.accent) + text("Open brief", 72, 106, 22, VIOLET.fg, 800) + text(age, 72, 130, 16, VIOLET.accent, 700));
 		case "stale":
 			return svg(
-				rect("#1f2937") +
-					`<rect x="3" y="3" width="138" height="138" rx="14" fill="none" stroke="#6d28d9" stroke-width="3"/>` +
+				rect(BASE) +
+					outline("#6d28d9", 3) +
 					docIcon(51, 12, "#a78bfa") +
 					text("Open brief", 72, 94, 22, "#f3f4f6", 800) +
 					text(age, 72, 115, 15, "#a78bfa", 700) +
 					text("hold: update", 72, 135, 15, "#fbbf24", 700),
 			);
 		case "failed":
-			return svg(rect("#7f1d1d") + docIcon(51, 16, "#fecaca") + text("Brief failed", 72, 106, 21, "#fef2f2", 800) + text("press to retry", 72, 130, 16, "#fca5a5", 700));
+			return svg(rect(TONES.deny.bg) + outline(TONES.deny.accent, 2, false) + docIcon(51, 16, "#fecaca") + text("Brief failed", 72, 106, 21, "#fef2f2", 800) + text("press to retry", 72, 130, 16, "#fca5a5", 700));
 		case "none":
-			return svg(rect("#1f2937") + docIcon(51, 16, "#c4b5fd") + text("Brief", 72, 106, 24, "#f3f4f6", 800) + text("walk me through", 72, 130, 15, "#a78bfa", 700));
+			return svg(rect(BASE) + outline("#6d28d9", 2, false) + docIcon(51, 16, "#c4b5fd") + text("Brief", 72, 106, 24, "#f3f4f6", 800) + text("walk me through", 72, 130, 15, "#a78bfa", 700));
 	}
 }
 
@@ -226,10 +239,11 @@ function renderGroup(project: string, sessions: Session[], frame: Frame): string
 	const bg = waiting && !frame.blinkOn ? "#2a1a00" : tone.bg;
 	const dots = sessions
 		.slice(0, 8)
-		.map((s, i) => `<circle cx="${20 + i * 15}" cy="122" r="5.5" fill="${TONES[toneOf(s, frame.now)].accent}"/>`)
+		.map((s, i) => `<path d="M${20 + i * 15} 116 l6 6 l-6 6 l-6 -6 z" fill="${TONES[toneOf(s, frame.now)].accent}"/>`)
 		.join("");
 	return svg(
 		rect(bg) +
+			outline(tone.accent, 2, waiting > 0) +
 			glyph(FOLDER, 32, 32, 36, tone.accent, 3.5) +
 			text(String(sessions.length), 130, 46, 34, tone.fg, 800, "end") +
 			wrap(project, 11, 2)
@@ -240,21 +254,32 @@ function renderGroup(project: string, sessions: Session[], frame: Frame): string
 }
 
 function renderNav(key: Extract<KeyModel, { kind: "nav" }>, frame: Frame): string {
-	if (key.icon === "back") return svg(rect("#111827") + glyph(BACK, 72, 48, 84, "#e5e7eb", 8) + text("back", 72, 118, 24, "#9ca3af", 700));
+	if (key.icon === "back") return svg(rect(BASE) + outline(STEEL, 2, false) + glyph(BACK, 72, 50, 80, "#e5e9ef", 8) + label("back", 72, 120, 20, "#8b9bb0"));
+	// Home's key 0: the Deckard eye, its iris in the colour of what most needs you, with exit marked in the corner.
+	const iris = key.waiting > 0 ? (frame.blinkOn ? "#ffb020" : "#7a4b00") : key.done > 0 ? "#3ddc84" : "#22d3ee";
 	const counts =
 		key.waiting > 0
-			? text(`${key.waiting} need you`, 72, 100, 20, frame.blinkOn ? "#ffb020" : "#ffe2a8", 800)
+			? text(`${key.waiting} need you`, 72, 104, 20, frame.blinkOn ? "#ffb020" : "#ffe2a8", 700)
 			: key.done > 0
-				? text(`${key.done} done`, 72, 100, 20, "#3ddc84", 800)
-				: text("all clear", 72, 100, 20, "#6b7280", 700);
-	return svg(rect("#111827") + glyph(EXIT, 72, 44, 64, "#e5e7eb", 8) + counts + text("exit", 72, 130, 18, "#6b7280", 700));
+				? text(`${key.done} done`, 72, 104, 20, "#3ddc84", 700)
+				: label("all clear", 72, 104, 17, "#6b7d90");
+	return svg(
+		rect(BASE) +
+			outline(key.waiting > 0 ? "#ffb020" : "#22d3ee", 2, key.waiting > 0 && frame.blinkOn) +
+			eye(72, 48, 118, { id: "h", iris, core: key.waiting > 0 && frame.blinkOn ? "#fff1c2" : undefined, arcs: false }) +
+			glyph(EXIT, 124, 18, 18, "#6b7d90", 2.5) +
+			counts +
+			label("exit", 72, 130, 15, "#6b7d90"),
+	);
 }
 
 function renderPage(page: number, pages: number): string {
 	return svg(
-		rect("#111827") +
-			`<path d="M48 30 L84 56 L48 82" stroke="#e5e7eb" stroke-width="10" fill="none" stroke-linecap="round" stroke-linejoin="round"/>` +
-			text(`${page + 1} / ${pages}`, 72, 122, 24, "#9ca3af", 700),
+		rect(BASE) +
+			outline(STEEL, 2, false) +
+			`<path d="M42 30 L74 56 L42 82 M68 30 L100 56 L68 82" stroke="#22d3ee" stroke-opacity="0.2" stroke-width="18" fill="none" stroke-linejoin="miter"/>` +
+			`<path d="M42 30 L74 56 L42 82 M68 30 L100 56 L68 82" stroke="#22d3ee" stroke-width="9" fill="none" stroke-linejoin="miter"/>` +
+			text(`${page + 1} / ${pages}`, 72, 122, 24, "#8b9bb0", 700, "middle", MONO),
 	);
 }
 
@@ -269,7 +294,7 @@ function renderOption(key: Extract<KeyModel, { kind: "option" }>): string {
 		: "";
 	return svg(
 		rect(tone.bg) +
-			`<rect x="3" y="3" width="138" height="138" rx="14" fill="none" stroke="${tone.accent}" stroke-width="${key.selected ? 8 : 3}"/>` +
+			outline(tone.accent, key.selected ? 8 : 3) +
 			(key.index > 0 ? text(String(key.index), 14, 34, 20, tone.accent, 800, "start") : "") +
 			check +
 			lines.map((l, i) => text(l, 72, top + i * (size + 4), size, tone.fg, 800)).join("") +
@@ -286,8 +311,8 @@ function renderNote(value: string): string {
 	const size = big ? 21 : 17;
 	const lines = wrap(value, big ? 11 : 14, big ? 5 : 6);
 	return svg(
-		rect("#0f141b") +
-			`<path d="M72 4 l-8 8 h16 z" fill="#374151"/>` +
+		rect("#0a0e13") +
+			`<path d="M64 0 H80 L76 6 H68 Z" fill="#22d3ee" fill-opacity="0.5"/>` +
 			lines.map((l, i) => text(l, 10, 30 + i * (size + 5), size, "#cbd5e1", 500, "start")).join(""),
 	);
 }
@@ -295,15 +320,16 @@ function renderNote(value: string): string {
 /** Home's last key: into the projects view, to start a new session. */
 function renderProjectsEntry(): string {
 	return svg(
-		rect("#0f2a2a") +
-			`<rect x="3" y="3" width="138" height="138" rx="14" fill="none" stroke="#2dd4bf" stroke-width="3"/>` +
-			`<path d="M72 28 v52 M46 54 h52" stroke="#ccfbf1" stroke-width="11" stroke-linecap="round"/>` +
-			text("new", 72, 112, 22, "#ccfbf1", 800) +
-			text("session", 72, 134, 18, "#5eead4", 700),
+		rect("#04201f") +
+			outline("#2dd4bf", 3) +
+			`<path d="M72 28 v52 M46 54 h52" stroke="#2dd4bf" stroke-opacity="0.25" stroke-width="20"/>` +
+			`<path d="M72 28 v52 M46 54 h52" stroke="#ccfbf1" stroke-width="10"/>` +
+			text("new", 72, 112, 22, "#ccfbf1", 700) +
+			label("session", 72, 134, 15, "#5eead4"),
 	);
 }
 
-const INDIGO = { bg: "#1e1b4b", strip: "#818cf8", fg: "#eef2ff", accent: "#a5b4fc" };
+const INDIGO = { bg: "#110f33", strip: "#818cf8", fg: "#eef2ff", accent: "#a5b4fc" };
 
 /**
  * A line glyph drawn on a 24-unit grid, centred at cx, cy and `size` px wide. `width` is the stroke in px, so a
@@ -344,10 +370,11 @@ function ago(min: number): string {
 function renderRestoreEntry(): string {
 	return svg(
 		rect(INDIGO.bg) +
-			`<rect x="3" y="3" width="138" height="138" rx="14" fill="none" stroke="${INDIGO.strip}" stroke-width="3"/>` +
-			resumeIcon(72, 52, 60, INDIGO.fg, 8) +
-			text("restore", 72, 112, 22, INDIGO.fg, 800) +
-			text("session", 72, 134, 18, INDIGO.accent, 700),
+			outline(INDIGO.strip, 3) +
+			resumeIcon(72, 52, 60, INDIGO.strip, 18).replace("<path", `<path stroke-opacity="0.22"`) +
+			resumeIcon(72, 52, 60, INDIGO.fg, 7) +
+			text("restore", 72, 112, 22, INDIGO.fg, 700) +
+			label("session", 72, 134, 15, INDIGO.accent),
 	);
 }
 
@@ -359,7 +386,8 @@ function renderPast(key: Extract<KeyModel, { kind: "past" }>): string {
 	const first = lines.length > 2 ? 60 : 68;
 	return svg(
 		rect(INDIGO.bg) +
-			`<rect width="${S}" height="10" fill="${INDIGO.strip}"/>` +
+			outline(INDIGO.strip, 2, false) +
+			strip(INDIGO.strip) +
 			text(ellipsis(top, 12), 10, 35, 16, "#ffffff88", 600, "start") +
 			resumeIcon(124, 29, 22, INDIGO.accent, 3) +
 			lines.map((l, i) => text(l, 72, first + i * (size + 3), size, INDIGO.fg, 700)).join("") +
@@ -374,7 +402,8 @@ function renderFilter(key: Extract<KeyModel, { kind: "filter" }>): string {
 	const label = key.folder ?? "all folders";
 	const lines = wrap(label, 12, 2);
 	return svg(
-		rect("#111827") +
+		rect(BASE) +
+			outline(STEEL, 2, false) +
 			funnel +
 			lines.map((l, i) => text(l, 72, (lines.length > 1 ? 96 : 104) + i * 22, 20, "#f3f4f6", 800)).join("") +
 			text(`${key.count} past`, 72, 136, 15, INDIGO.accent, 700),
@@ -386,9 +415,9 @@ function renderRestoreFolder(key: Extract<KeyModel, { kind: "restoreFolder" }>):
 	const { lines, size } = folderName(key.name ?? "All folders", 2);
 	const parent = key.parent ? key.parent.replace(/\\/g, "/").split("/").filter(Boolean).slice(-2).join("/") : "";
 	return svg(
-		rect(key.selected ? "#312e81" : INDIGO.bg) +
-			`<rect width="${S}" height="10" fill="${INDIGO.strip}"/>` +
-			(key.selected ? `<rect x="3" y="3" width="138" height="138" rx="14" fill="none" stroke="${INDIGO.fg}" stroke-width="4"/>` : "") +
+		rect(key.selected ? "#2a2672" : INDIGO.bg) +
+			strip(INDIGO.strip) +
+			(key.selected ? outline(INDIGO.fg, 4) : "") +
 			lines.map((l, i) => text(l, 72, (lines.length > 1 ? 58 : 70) + i * (size + 5), size, INDIGO.fg, 800)).join("") +
 			(parent ? text(ellipsis(parent, 16), 72, 110, 14, INDIGO.accent, 600, "middle", MONO) : "") +
 			text(`${key.count} past`, 72, 134, 16, INDIGO.accent, 700),
@@ -411,10 +440,11 @@ function renderProject(key: Extract<KeyModel, { kind: "project" }>): string {
 	const { lines, size } = folderName(key.name, 3);
 	const parent = key.parent.replace(/\\/g, "/").split("/").filter(Boolean).slice(-2).join("/");
 	return svg(
-		rect("#0f2a2a") +
-			`<rect width="${S}" height="10" fill="#2dd4bf"/>` +
+		rect("#04201f") +
+			outline("#2dd4bf", 2, false) +
+			strip("#2dd4bf") +
 			// "+" badge: this starts something new.
-			`<circle cx="122" cy="32" r="13" fill="#2dd4bf"/><path d="M122 25 v14 M115 32 h14" stroke="#0f2a2a" stroke-width="4" stroke-linecap="round"/>` +
+			`<path d="M122 18 l14 14 l-14 14 l-14 -14 z" fill="#2dd4bf"/><path d="M122 26 v12 M116 32 h12" stroke="#04201f" stroke-width="4"/>` +
 			(key.pinned ? `<path d="M14 22 h14 v20 l-7 -5 l-7 5 z" fill="#5eead4"/>` : "") +
 			lines.map((l, i) => text(l, 72, ([76, 64, 56][lines.length - 1] ?? 56) + i * (size + 5), size, "#f0fdfa", 800)).join("") +
 			text(ellipsis(parent, 16), 72, 116, 14, "#5eead4", 600, "middle", MONO) +
@@ -443,7 +473,7 @@ function renderContext(c: NonNullable<Extract<KeyModel, { kind: "context" }>["co
 	// percentage above already says how full the window is.
 	const top = Math.min(c.limit, Math.max(c.compactAt ?? 0, c.tokens, ...h) * 1.15) || c.limit;
 	const yOf = (v: number) => y1 - (Math.min(v, top) / top) * (y1 - y0);
-	let spark = `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="#0b1220"/>`;
+	let spark = `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="#03070b" stroke="#1d2a36" stroke-width="1"/>`;
 	if (c.compactAt && c.compactAt < top) {
 		spark += `<path d="M${x0} ${yOf(c.compactAt).toFixed(1)} H${x1}" stroke="#ffffff55" stroke-width="1.5" stroke-dasharray="4 3"/>`;
 	}
@@ -468,8 +498,9 @@ function renderContext(c: NonNullable<Extract<KeyModel, { kind: "context" }>["co
 			: `${left.turns > 99 ? "99+" : `~${left.turns}`} turn${left.turns === 1 ? "" : "s"} left`
 		: (c.model?.replace(/^claude-/, "") ?? "");
 	return svg(
-		rect("#111827") +
-			text("context", 10, 28, 16, "#9ca3af", 700, "start") +
+		rect(BASE) +
+			outline(STEEL, 2, false) +
+			label("context", 10, 28, 14, "#8b9bb0", "start") +
 			compacts +
 			text(`${Math.round(f * 100)}%`, 72, 68, 36, color, 800) +
 			text(`${formatTokens(c.tokens)} / ${formatTokens(c.limit)}`, 72, 86, 14, "#cbd5e1", 600, "middle", MONO) +
@@ -481,8 +512,9 @@ function renderContext(c: NonNullable<Extract<KeyModel, { kind: "context" }>["co
 /** Session menu: open a page with the session's uncommitted changes. */
 function renderDiff(): string {
 	return svg(
-		rect("#1f2937") +
-			`<rect x="30" y="18" width="84" height="76" rx="8" fill="#111827" stroke="#374151" stroke-width="3"/>` +
+		rect(BASE) +
+			outline(STEEL, 2, false) +
+			`<path d="M30 18 H104 L114 28 V94 H40 L30 84 Z" fill="#05080c" stroke="#2c3b4b" stroke-width="3"/>` +
 			`<rect x="38" y="30" width="68" height="12" rx="3" fill="#15402a"/><path d="M44 36 h10 M49 31 v10" stroke="#4ade80" stroke-width="3"/>` +
 			`<rect x="38" y="50" width="68" height="12" rx="3" fill="#4a1d1d"/><path d="M44 56 h10" stroke="#f87171" stroke-width="3"/>` +
 			`<rect x="38" y="70" width="68" height="12" rx="3" fill="#15402a"/><path d="M44 76 h10 M49 71 v10" stroke="#4ade80" stroke-width="3"/>` +
@@ -493,18 +525,23 @@ function renderDiff(): string {
 
 function renderScreen(): string {
 	return svg(
-		rect("#111827") +
-			`<rect x="30" y="26" width="84" height="56" rx="6" fill="none" stroke="#e5e7eb" stroke-width="7"/>` +
-			`<path d="M60 96 h24 M72 84 v12" stroke="#e5e7eb" stroke-width="7" stroke-linecap="round"/>` +
-			text("screen", 72, 128, 22, "#9ca3af", 700),
+		rect(BASE) +
+			outline(STEEL, 2, false) +
+			`<path d="M30 26 H104 L114 36 V82 H40 L30 72 Z" fill="none" stroke="#22d3ee" stroke-opacity="0.22" stroke-width="16"/>` +
+			`<path d="M30 26 H104 L114 36 V82 H40 L30 72 Z" fill="none" stroke="#e5e9ef" stroke-width="6"/>` +
+			`<path d="M58 98 h28 M72 84 v14" stroke="#e5e9ef" stroke-width="6"/>` +
+			label("screen", 72, 128, 18, "#8b9bb0"),
 	);
 }
+
 
 function renderSubmit(enabled: boolean, label: string): string {
 	const tone = enabled ? TONES.allow : TONES.idle;
 	return svg(
 		rect(tone.bg) +
-			`<path d="M44 66 l20 20 l38 -42" stroke="${enabled ? "#ecfdf3" : "#52606d"}" stroke-width="12" fill="none" stroke-linecap="round" stroke-linejoin="round"/>` +
+			outline(tone.accent, enabled ? 3 : 2, enabled) +
+			(enabled ? `<path d="M44 66 l20 20 l38 -42" stroke="${tone.accent}" stroke-opacity="0.25" stroke-width="22" fill="none"/>` : "") +
+			`<path d="M44 66 l20 20 l38 -42" stroke="${enabled ? "#ecfdf3" : "#4d5d6e"}" stroke-width="11" fill="none" stroke-linejoin="miter"/>` +
 			text(label, 72, 128, 26, tone.fg, 800),
 	);
 }
@@ -530,7 +567,7 @@ function renderBanner(key: Extract<KeyModel, { kind: "banner" }>): string {
 	const y0 = (first ? HEADING_H : 12) + layout.size;
 	return svg(
 		rect(tone.bg) +
-			`<rect width="${S}" height="8" fill="${tone.accent}"/>` +
+			strip(tone.accent, 8) +
 			(first ? text(ellipsis(key.heading!, 13), 10, 34, 18, tone.accent, 700, "start") : "") +
 			(key.corner && key.slice === key.slices - 1 ? text(key.corner, 134, 34, 18, tone.accent, 800, "end") : "") +
 			lines.map((l, i) => text(l, 10, y0 + i * (layout!.size + 4), layout!.size, tone.fg, 600, "start", key.mono ? MONO : FONT)).join(""),
@@ -625,8 +662,40 @@ function shortTool(name: string): string {
 	return name.startsWith("mcp__") ? "tool" : name.length > 8 ? name.slice(0, 7) + "…" : name;
 }
 
+/** A key's background: the fill, darkening towards the bottom, under faint scan lines. */
 function rect(fill: string): string {
-	return `<rect width="${S}" height="${S}" fill="${fill}"/>`;
+	return `<rect width="${S}" height="${S}" fill="${fill}"/><rect width="${S}" height="${S}" fill="url(#shade)"/><path d="${SCAN}" stroke="#ffffff" stroke-opacity="0.035" stroke-width="1"/>`;
+}
+
+const SCAN = Array.from({ length: S / 6 }, (_, i) => `M0 ${i * 6 + 3}H${S}`).join("");
+const CUT = 14;
+
+/** The key's outline with two cut corners (top left, bottom right), inset by `inset`. */
+function chamfer(inset: number, cut = CUT): string {
+	const a = inset;
+	const b = S - inset;
+	return `M${a + cut} ${a} H${b} V${b - cut} L${b - cut} ${b} H${a} V${a + cut} Z`;
+}
+
+/** A neon frame: a bright line, over a wider faint one that reads as glow when `glow` is set. */
+function outline(color: string, width = 3, glow = true): string {
+	const inset = width / 2 + 1;
+	return (
+		(glow ? `<path d="${chamfer(inset + 2)}" fill="none" stroke="${color}" stroke-opacity="0.22" stroke-width="${width + 6}"/>` : "") +
+		`<path d="${chamfer(inset)}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linejoin="miter"/>` +
+		// Corner brackets on the two square corners.
+		`<path d="M${S - 26} 1.5 H${S - 1.5} V26 M1.5 ${S - 26} V${S - 1.5} H26" fill="none" stroke="${color}" stroke-width="${width + 1}"/>`
+	);
+}
+
+/** The status strip along the top, cut at the left to follow the frame, with a faint glow under it. */
+function strip(color: string, h = 10): string {
+	return `<path d="M${CUT} 0 H${S} V${h} H${CUT - h} Z" fill="${color}"/><rect y="${h}" width="${S}" height="3" fill="${color}" fill-opacity="0.25"/>`;
+}
+
+/** A small label: upper case, tracked out. Keep these to short words (about 9 letters). */
+function label(value: string, x: number, y: number, size: number, fill: string, anchor: "middle" | "start" | "end" = "middle"): string {
+	return `<text x="${x}" y="${y}" font-family="${FONT}" font-size="${size}" font-weight="600" fill="${fill}" text-anchor="${anchor}" letter-spacing="${(size * 0.12).toFixed(1)}">${escapeXml(value.toUpperCase())}</text>`;
 }
 
 function text(value: string, x: number, y: number, size: number, fill: string, weight: number, anchor: "middle" | "start" | "end" = "middle", family = FONT): string {
@@ -637,52 +706,35 @@ function escapeXml(s: string): string {
 	return s.replace(/[<>&"']/g, (ch) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[ch]!);
 }
 
+/** Shared gradients: `shade` darkens a key towards the bottom. */
+const DEFS = `<defs><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.45"/></linearGradient></defs>`;
+
 function svg(body: string): string {
 	return svgView(body, 0, 0);
 }
 
 function svgView(body: string, x: number, y: number): string {
-	const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="${S}" height="${S}" viewBox="${x} ${y} ${S} ${S}">${body}</svg>`;
+	const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="${S}" height="${S}" viewBox="${x} ${y} ${S} ${S}">${DEFS}${body}</svg>`;
 	return `data:image/svg+xml,${encodeURIComponent(doc)}`;
 }
 
 /** Inbox key (for the user's own profile): sessions needing you, at a glance. */
 export function renderInbox(c: { waiting: number; done: number; working: number; stalled?: number; total: number; briefs?: number }, frame: Frame): string {
-	if (c.waiting > 0) {
-		const on = frame.blinkOn;
-		return svg(
-			rect(on ? "#7a4b00" : "#3a2400") +
-				`<rect width="${S}" height="10" fill="#ffb020"/>` +
-				text(String(c.waiting), 72, 92, 64, "#fff4e0", 800) +
-				text("need you", 72, 128, 22, "#ffb020", 800),
+	const on = frame.blinkOn;
+	// Something to report: the eye shrinks to the top, its iris in the state's colour, over a count and a label.
+	const report = (bg: string, accent: string, fg: string, count: string, what: string, pulse: boolean, glowing = pulse) =>
+		svg(
+			rect(bg) +
+				outline(accent, 3, glowing) +
+				eye(72, 36, 104, { id: "i", iris: pulse && !on ? "#3a2a10" : accent, core: pulse && !on ? accent : "#fff6d6", arcs: false }) +
+				text(count, 72, 100, 44, fg, 700) +
+				label(what, 72, 126, what.length > 8 ? 15 : 17, accent),
 		);
-	}
-	if (c.briefs) {
-		const on = frame.blinkOn;
-		return svg(
-			rect(on ? "#7c3aed" : VIOLET.bg) +
-				`<rect width="${S}" height="10" fill="${VIOLET.accent}"/>` +
-				docIcon(50, 22, "#ffffff", 3) +
-				text(c.briefs === 1 ? "brief ready" : `${c.briefs} briefs`, 72, 120, 20, "#ffffff", 800),
-		);
-	}
-	if (c.done > 0) {
-		return svg(
-			rect("#14532d") + `<rect width="${S}" height="10" fill="#3ddc84"/>` + text(String(c.done), 72, 92, 64, "#e3fcec", 800) + text("done", 72, 128, 22, "#3ddc84", 800),
-		);
-	}
-	if (c.stalled) {
-		return svg(
-			rect(TONES.stalled.bg) +
-				`<rect width="${S}" height="10" fill="${TONES.stalled.accent}"/>` +
-				text(String(c.stalled), 72, 92, 64, TONES.stalled.fg, 800) +
-				text("stalled", 72, 128, 22, TONES.stalled.accent, 800),
-		);
-	}
+	if (c.waiting > 0) return report(on ? "#7a4b00" : "#2a1800", "#ffb020", "#fff4e0", String(c.waiting), "need you", true, on);
+	if (c.briefs) return report(on ? "#4c1d95" : VIOLET.dim, VIOLET.accent, "#ffffff", String(c.briefs), c.briefs === 1 ? "brief ready" : "briefs", true, on);
+	if (c.done > 0) return report(TONES.done.bg, TONES.done.accent, TONES.done.fg, String(c.done), "done", false);
+	if (c.stalled) return report(TONES.stalled.bg, TONES.stalled.accent, TONES.stalled.fg, String(c.stalled), "stalled", false);
+	// All clear: the full logo with a calm cyan iris.
 	const sub = c.working > 0 ? `${c.working} working` : c.total > 0 ? `${c.total} idle` : "no sessions";
-	return svg(
-		rect("#111827") +
-			`<path d="M44 70 l20 20 l38 -42" stroke="#3ddc84" stroke-width="12" fill="none" stroke-linecap="round" stroke-linejoin="round"/>` +
-			text(sub, 72, 128, 20, "#9ca3af", 700),
-	);
+	return svg(rect(BASE) + outline("#22d3ee", 2, false) + eye(72, 58, 124, { id: "i", iris: "#22d3ee", core: "#e6fdff" }) + label(sub, 72, 128, 16, "#8b9bb0"));
 }

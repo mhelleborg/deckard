@@ -8,6 +8,7 @@
     "link": "streamdeck link dev.deckard.sdPlugin",
     "restart": "streamdeck restart dev.deckard",
     "profile": "node scripts/make-profile.mjs",
+    "logo": "node --experimental-transform-types --no-warnings scripts/make-logo.mjs",
     "test": "node --experimental-transform-types --no-warnings --import ./tests/loader.mjs --test tests/*.test.ts"
   },
   "author": "",

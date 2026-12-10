@@ -7,10 +7,29 @@
 when a brief is ready. Pressing it switches the deck to the Deckard profile: straight into the prompt when exactly one
 prompt is pending, otherwise to Home. With no prompts and exactly one new brief, it opens the brief instead.
 
+It wears the Deckard eye. All clear: the full logo with a calm cyan iris, and `2 working` / `3 idle` under it. When
+something is to report, the eye moves to the top with its iris in that state's colour, over the count and a label
+(`3` / `NEED YOU`); for needs-you and briefs the key floods and the iris pulses with the blink.
+
+## Look
+
+Cyberpunk, after the logo (`docs/logo.svg`): near-black keys tinted by status, neon frames with two cut corners and
+brackets on the other two, a status strip along the top, faint scan lines, and Bahnschrift (a DIN-style face that
+ships with Windows 10 and 11; Segoe UI otherwise). Small labels are upper case and tracked out. Status hues keep
+their meaning (amber needs you, green done, red failed, cyan working, rose stalled, grey idle, violet briefs, teal new
+session, indigo restore); only needs-you floods the whole key, so it can be spotted across a room. Empty keys show a
+faint eye. Glow is faked with a wider, faint stroke: keys use no SVG filters, masks or clip paths, which Stream Deck's
+renderer may not support.
+
+The logo is drawn in `src/logo.ts`; `npm run logo` regenerates the README lockup, the action-list icons, the default
+key images and the marketplace PNGs from it.
+
 ## The Deckard profile (5x3)
 
 Every key is the same plugin action; the plugin draws a *view* across all of them.
 Key 0 (top left) is always navigation: **Exit** on Home (back to the previous profile), **Back** elsewhere.
+Home's Exit key is the Deckard eye (iris amber and pulsing when something needs you, green when something is done,
+cyan otherwise) over the counts, with a small exit glyph in its corner.
 
 ### Home
 
@@ -20,7 +39,7 @@ by reordering.
 
 When there are more sessions than keys, sessions are **grouped by project** (worktrees count as their repo).
 A project with one session still shows that session directly; projects with several show a folder key with a
-count and a dot per session. If even that overflows, a pager key (next to the last) pages.
+count and a diamond per session. If even that overflows, a pager key (next to the last) pages.
 
 The **last key** is always **New session**: it opens the projects view. Starting a session is a different job
 from watching the running ones, so it lives in its own view instead of mixing folders you could start in with the
@@ -30,8 +49,9 @@ fewer than 6 keys have only New session.)
 ### Session key
 
 - top: project (small), subagent badge · middle: desktop session title, first prompt, or folder name · bottom: status
-- amber blinking + white dot: needs you (prompt or question) · green + dot: finished, unseen (`done 12m`: turn time)
-- blue, a light block moving along the top strip: working; status `Bash 3m` (running tool, turn time) or `working 3m`
+- amber blinking + white diamond: needs you (prompt or question) · green + diamond: finished, unseen (`done 12m`:
+  turn time)
+- cyan, a light block moving along the top strip: working; status `Bash 3m` (running tool, turn time) or `working 3m`
 - rose: **stalled**, working but no hook event and no transcript write for 5 minutes (`stalled 7m`): a hung command,
   a dead terminal, a stuck call. Not blinking: it needs a look, not an answer. The Inbox shows stalled sessions
   when nothing needs you.

@@ -16,7 +16,8 @@ hooks/claude-settings.example.json   which hook events to register (users merge 
 src/plugin.ts                   entry point: wiring, persistence (~/.deckard/state.json), pruning, transcript watching
 src/sessions.ts                 SessionStore: sessions, prompts (permission/question), status, attention
 src/view.ts                     pure view engine: Nav + sessions -> Cell[] (KeyModel + Press) per key
-src/render.ts                   KeyModel -> SVG data URL (144x144); inbox key
+src/render.ts                   KeyModel -> SVG data URL (144x144); inbox key; the neon theme (outline, strip, label)
+src/logo.ts                     the Deckard eye and wordmark as SVG (keys, README, icons)
 src/deck.ts                     DeckController (one per device: nav, presses, answering) and DeckManager (render loop, inbox, long press)
 src/server.ts, src/simulator.ts HTTP API on 127.0.0.1:47800 and the browser simulator
 src/brief.ts, src/brief-page.ts session briefs: fork runner, cleanup; schema + HTML template
@@ -28,6 +29,7 @@ src/winhelper.ts                client for dev.deckard.sdPlugin/scripts/win-help
 dev.deckard.sdPlugin/           the plugin folder Stream Deck loads: manifest, images, bundled profile, scripts, bin/ (built)
 dev.deckard.sdPlugin/scripts/brief-guard.mjs   PreToolUse hook that keeps brief forks read-only
 scripts/make-profile.mjs        generates the bundled Deckard profile (run by `npm run build`)
+scripts/make-logo.mjs           regenerates docs/logo.svg, plugin icons and marketplace PNGs (`npm run logo`)
 scripts/demo.mjs                loads demo sessions and open prompts into a running plugin
 tests/*.test.ts                 node:test suites; tests/loader.mjs maps .js imports to .ts
 ```
@@ -84,6 +86,8 @@ When behaviour a user sees changes, update [docs/design.md](docs/design.md) (UX)
 - **Keys don't move under a finger.** Sessions keep first-seen order; urgency is colour and blinking, never reordering.
   Key 0 is always navigation (Exit on Home, Back elsewhere). Presses act on key up so long presses (>= 350 ms) work.
 - **`view.ts` stays pure** (no I/O, time passed in), so views are testable without a deck.
+- **Key images use plain SVG.** No filters, masks or clip paths (Stream Deck's renderer may not draw them); fake glow
+  with a wider, faint stroke, as `outline()` in `render.ts` and `eye()` in `logo.ts` do.
 - **Don't hand-edit `dev.deckard.sdPlugin/profiles/Deckard.streamDeckProfile`**; change `scripts/make-profile.mjs`.
 - **Spawning `claude` from inside a Claude Code session** (tests, experiments): unset `CLAUDECODE`,
   `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_CODE_CHILD_SESSION`, and set `DECKARD_HOOK=off`, or the child counts as a

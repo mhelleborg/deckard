@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" alt="Deckard: agent session control" width="640"></p>
+
 # Deckard
 
 **Your Claude Code sessions on an Elgato Stream Deck.** Every session gets a key that shows what it is doing.
@@ -62,8 +64,8 @@ Each session has a key, and sessions keep their key, so you learn where things a
 | Colour | Meaning |
 |---|---|
 | amber, blinking | needs you: a permission prompt or a question |
-| green with a dot | finished, and you have not looked yet |
-| blue | working |
+| green with a diamond | finished, and you have not looked yet |
+| cyan | working |
 | rose | stalled: working, but nothing has happened for 5 minutes |
 | grey | idle |
 
