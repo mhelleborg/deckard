@@ -33,6 +33,7 @@ function host(store: SessionStore, projects: KnownProject[] = [], history: PastS
 		history: () => history,
 		refreshHistory: () => void calls.push("refreshHistory"),
 		resume: async (p) => (calls.push(`resume:${p.id}`), true),
+		end: async (s) => (calls.push(`end:${s.id}`), store.remove(s.id), true),
 	};
 	return { h, calls };
 }
@@ -426,4 +427,65 @@ test("render: session status line shows the tool and turn time, stalled, compact
 	for (const k of [{ kind: "projects" as const }, { kind: "diff" as const }, { kind: "project" as const, name: "deckard", parent: "X:\git", live: 2, pinned: true }]) {
 		assert.match(renderKey(k, { blinkOn: true, tick: 0 }), /^data:image\/svg\+xml,/);
 	}
+});
+
+test("session menu: End only for terminal sessions; it asks first, then ends and goes back to the list", async () => {
+	const s = new SessionStore();
+	start(s, "a");
+	start(s, "b");
+	s.update("b", { agentPid: 42, agentName: "claude" });
+	const menu = (id: string) => buildView(s.list(), { view: "session", sessionId: id, from: HOME }, layout);
+	// No process to end: the title banner keeps the whole row.
+	assert.equal(menu("a")[4].key.kind, "banner");
+	assert.equal(menu("b")[4].key.kind, "end");
+	assert.equal(menu("b")[3].key.kind, "banner");
+	// Desktop app sessions, and a process that is not Claude Code itself (node, a terminal), cannot be ended here.
+	s.update("b", { desktopId: "local_1" });
+	assert.equal(menu("b")[4].key.kind, "banner");
+	s.update("a", { agentPid: 7, agentName: "node" });
+	assert.equal(menu("a")[4].key.kind, "banner");
+
+	s.update("a", { agentName: "claude" });
+	const { d, calls, rerender } = deck(s);
+	await d.press(1, true);
+	rerender();
+	await d.press(4, false);
+	assert.equal(d.nav.view, "end");
+	rerender();
+	const cells = d.cells();
+	assert.equal(cells[4].key.kind, "banner"); // nothing to press where End was
+	assert.equal(cells[5].key.kind === "option" && cells[5].key.label, "End");
+	assert.equal(cells[8].key.kind === "option" && cells[8].key.label, "Cancel");
+	assert.equal(cells[10].key.kind === "banner" && cells[10].key.text.startsWith("Stops Claude Code"), true);
+	await d.press(8, false); // cancel: back to the menu
+	assert.equal(d.nav.view, "session");
+	rerender();
+	await d.press(4, false);
+	rerender();
+	await d.press(0, false); // back also cancels
+	assert.equal(d.nav.view, "session");
+	assert.deepEqual(calls, []);
+	rerender();
+	await d.press(4, false);
+	rerender();
+	await d.press(5, false);
+	assert.deepEqual(calls, ["end:a"]);
+	assert.deepEqual(d.nav, HOME);
+	assert.equal(s.get("a"), undefined);
+});
+
+test("end confirmation: warns about a running turn or an open prompt; closes when the session goes", () => {
+	const s = new SessionStore();
+	start(s, "a");
+	s.update("a", { agentPid: 42, agentName: "claude" });
+	s.apply({ session_id: "a", hook_event_name: "UserPromptSubmit", prompt: "go" });
+	const nav = { view: "end" as const, sessionId: "a", from: { view: "session" as const, sessionId: "a", from: HOME } };
+	const detail = () => buildView(s.list(), nav, layout)[10].key;
+	assert.match(detail().kind === "banner" ? detail().text : "", /^Its turn stops mid-way/);
+	s.addPrompt({ session_id: "a", hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" } });
+	assert.match(detail().kind === "banner" ? detail().text : "", /^Its open prompt goes unanswered/);
+	for (const c of buildView(s.list(), nav, layout)) assert.match(renderKey(c.key, { blinkOn: false, tick: 1 }), /^data:image\/svg\+xml,/);
+	assert.match(renderKey({ kind: "end" }, { blinkOn: false, tick: 1 }), /^data:image\/svg\+xml,/);
+	s.remove("a");
+	assert.equal(buildView(s.list(), nav, layout)[0].key.kind === "nav" && buildView(s.list(), nav, layout)[0].key.icon, "exit");
 });

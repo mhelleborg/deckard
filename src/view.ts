@@ -15,10 +15,13 @@ export type Nav =
 	| { view: "restoreFolders"; folder?: string; page: number }
 	/** Session menu (long press on a session): focus, brief, answer. */
 	| { view: "session"; sessionId: string; from: ListNav }
+	/** Confirm ending a session (its menu's End key): stop Claude Code and close its terminal tab. */
+	| { view: "end"; sessionId: string; from: SessionNav }
 	| { view: "prompt"; sessionId: string; promptId: string; step: number; picks: string[][]; from: Exclude<Nav, { view: "prompt" }> };
 
 /** The views that list sessions. */
 export type ListNav = Extract<Nav, { view: "home" | "group" }>;
+export type SessionNav = Extract<Nav, { view: "session" }>;
 
 export const HOME: Nav = { view: "home", page: 0 };
 
@@ -56,6 +59,8 @@ export type KeyModel =
 	| { kind: "note"; text: string }
 	| { kind: "screen" }
 	| { kind: "submit"; enabled: boolean; label: string }
+	/** The session menu's End key (terminal sessions): asks to confirm, then stops the session and closes its tab. */
+	| { kind: "end" }
 	/** The Brief key: write or open a walkthrough of the session. Lights up when a new one is ready. */
 	| { kind: "brief"; state: BriefKeyState; elapsed: number; age: number };
 
@@ -91,7 +96,11 @@ export type Press =
 	| { type: "resume"; id: string }
 	| { type: "folders" }
 	| { type: "filter"; folder?: string }
-	| { type: "prompt"; id: string };
+	| { type: "prompt"; id: string }
+	/** The End key: open the confirmation. */
+	| { type: "end"; id: string }
+	/** The confirmation's End key: end the session now. */
+	| { type: "confirmEnd"; id: string };
 
 export type Cell = { key: KeyModel; press?: Press };
 
@@ -118,6 +127,12 @@ export function buildView(sessions: Session[], nav: Nav, layout: Layout, now = D
 			if (!session) return buildView(sessions, nav.from, layout, now, projects, history, usage);
 			return sessionView(session, layout, now);
 		}
+		case "end": {
+			const session = sessions.find((s) => s.id === nav.sessionId);
+			if (!session) return buildView(sessions, nav.from.from, layout, now, projects, history, usage);
+			if (!canEnd(session)) return sessionView(session, layout, now);
+			return endView(session, layout);
+		}
 		case "prompt": {
 			const session = sessions.find((s) => s.id === nav.sessionId);
 			const prompt = session?.prompts.find((p) => p.id === nav.promptId);
@@ -133,7 +148,7 @@ export function isStale(sessions: Session[], nav: Nav): boolean {
 		const s = sessions.find((x) => x.id === nav.sessionId);
 		return !s?.prompts.some((p) => p.id === nav.promptId);
 	}
-	if (nav.view === "session") return !sessions.some((s) => s.id === nav.sessionId);
+	if (nav.view === "session" || nav.view === "end") return !sessions.some((s) => s.id === nav.sessionId);
 	if (nav.view === "group") return !sessions.some((s) => s.project === nav.project);
 	if (nav.view === "projects" || nav.view === "restore" || nav.view === "restoreFolders") return false;
 	return false;
@@ -298,10 +313,19 @@ export function briefCell(session: Session, now: number): Cell {
 }
 
 /**
+ * Whether the deck can end a session: one running in a terminal (or editor), whose process is Claude Code itself.
+ * Desktop app sessions are the app's to close.
+ */
+export function canEnd(s: Session): boolean {
+	return !!s.agentPid && !s.desktopId && s.agentName?.toLowerCase() === "claude";
+}
+
+/**
  * Session menu:
- *   [ back ][ session ][ ====== title banner ====== ]
- *   [ brief][  focus  ][ diff ][ answer ]
+ *   [ back ][ session ][ ====== title banner ====== ][ end ]
+ *   [ brief][  focus  ][ diff ][ answer ][ context ]
  *   [ ===== message / what it is doing / what you asked / folder ===== ]
+ * End (top right, like a window's close button) only for sessions the deck can end.
  */
 function sessionView(session: Session, layout: Layout, now: number): Cell[] {
 	const { cells, at, banner, last } = grid(layout);
@@ -325,7 +349,9 @@ function sessionView(session: Session, layout: Layout, now: number): Cell[] {
 								: session.status;
 	at(0, 0, { key: { kind: "nav", icon: "back", waiting: 0, done: 0 }, press: { type: "back" } });
 	at(0, 1, { key: { kind: "session", session, hint: "screen" }, press: { type: "screen", id: session.id } });
-	banner(0, 2, last, `${session.id}:menu`, label, toneOf(session, now), session.worktree ? `${session.project} · ${session.worktree}` : session.project, status);
+	const end = canEnd(session);
+	banner(0, 2, end ? last - 1 : last, `${session.id}:menu`, label, toneOf(session, now), session.worktree ? `${session.project} · ${session.worktree}` : session.project, status);
+	if (end) at(0, last, { key: { kind: "end" }, press: { type: "end", id: session.id } });
 	at(1, 0, briefCell(session, now));
 	at(1, 1, { key: { kind: "screen" }, press: { type: "screen", id: session.id } });
 	if (session.cwd) at(1, 2, { key: { kind: "diff", stats: session.stats }, press: { type: "diff", id: session.id } });
@@ -344,6 +370,29 @@ function sessionView(session: Session, layout: Layout, now: number): Cell[] {
 		const heading = session.message ? "Message" : doing ? "Now" : ended ? ended.heading : asked ? "You asked" : undefined;
 		const plain = !session.message && !doing && !ended && !asked;
 		if (detail) banner(2, 0, last, `${session.id}:detail:${heading}`, detail, ended?.heading === "Failed" ? "failed" : "neutral", heading, contextText(session), plain);
+	}
+	return cells;
+}
+
+/**
+ * Confirm ending a session. The End that does it sits away from the menu's End key, so a double tap cannot end a
+ * session by accident; Back and Cancel return to the menu.
+ *   [ back ][ session ][ ===== End session? title ===== ]
+ *   [ End  ][         ][        ][ cancel ]
+ *   [ ===== what ending does ===== ]
+ */
+function endView(session: Session, layout: Layout): Cell[] {
+	const { cells, at, banner, last } = grid(layout);
+	const label = session.title ?? session.firstPrompt ?? session.worktree ?? session.project;
+	at(0, 0, { key: { kind: "nav", icon: "back", waiting: 0, done: 0 }, press: { type: "back" } });
+	at(0, 1, { key: { kind: "session", session, hint: "screen" }, press: { type: "screen", id: session.id } });
+	banner(0, 2, last, `${session.id}:end`, label, "deny", "End session?", session.worktree ?? session.project);
+	at(1, 0, { key: { kind: "option", label: "End", index: 0, tone: "deny" }, press: { type: "confirmEnd", id: session.id } });
+	at(1, Math.min(3, last - 1), { key: { kind: "option", label: "Cancel", index: 0, tone: "neutral" }, press: { type: "back" } });
+	if (layout.rows > 2) {
+		const busy = session.prompts.length > 0 ? "Its open prompt goes unanswered. " : session.status === "working" ? "Its turn stops mid-way. " : "";
+		const text = `${busy}Stops Claude Code and closes its tab (split tabs stay open). Restore session brings it back.`;
+		banner(2, 0, last, `${session.id}:end:detail`, text, "neutral");
 	}
 	return cells;
 }

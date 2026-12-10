@@ -80,7 +80,7 @@ window** and mark it seen. Long press (≥ 0.35 s): the **session menu**.
 ### Session menu
 
 ```
-[ back  ][ session ][ ===== title · status ===== ]
+[ back  ][ session ][ ===== title · status ===== ][  end  ]
 [ brief ][  focus  ][  diff  ][ answer ][ context ]
 [ ==== message / now / result / what you asked / folder ==== ctx % ]
 ```
@@ -96,6 +96,25 @@ tool, subagents, `3 failed in a row: Bash (Exit code 1)`, `Auto mode blocked Bas
 Remote Destruction`); how the turn ended: **Failed** (the API error, on red), **Your call** (what the desktop app says
 it wants), or **Result** (the desktop summary, then the closing message as plain text, then any background work still
 running); what you asked; the folder.
+
+**End** (top right, where a window's close button would be) appears only for sessions the deck can end: Claude Code
+running in a terminal or editor, as its own `claude` process (not the desktop app, whose sessions are the app's to
+close). It asks first:
+
+```
+[ back ][ session ][ ===== End session? · title ===== ]
+[  End ][         ][         ][ cancel ]
+[ ===== what ending does ===== ]
+```
+
+The confirming **End** sits away from the menu's End key, so a double tap cannot end a session; **Cancel** and Back
+return to the menu. The bottom banner says what will happen, first warning when the session is working (its turn
+stops mid-way) or has a prompt open (it goes unanswered). Ending: in Windows Terminal, when the session is the only
+pane in its tab, the tab is closed (as its close button would, so Claude Code gets the close signal); a tab split into
+panes stays open. A console window of its own (no Windows Terminal) closes once only the shells that started Claude
+Code are left in it; terminals inside editors are never closed. In every case Claude Code and the processes it
+started are ended, and the session leaves the deck at once (Home or the group it was opened from). The helper only
+ever ends a process named `claude`. Restore session brings it back.
 
 **Context** (last key of the row, informational): percentage of the window (white, amber from 70%, red from 85%),
 `tokens / window`, a sparkline of the context size after each of the last 48 replies, scaled to the session's own
@@ -191,8 +210,11 @@ Back + the project's sessions, same session keys as Home.
 Folders Claude Code has been used in: pinned ones first (`~/.deckard/projects.json`), then most recently used.
 Each key: folder name, parent path, a teal "+" (this starts something), and how many sessions run there now.
 Press starts `claude` in that folder in a new terminal tab and goes back to Home, where the new session shows up
-with its first hook event. A second press on the same folder within 4 s is ignored, so a double tap does not start
-two sessions. Long press opens the restore view filtered to that folder.
+with its first hook event. With Windows Terminal, the tab opens in the window of the terminal session used most
+recently (that window is brought up first, so `wt -w 0` picks it): sessions stay together in one window instead of
+following whichever window had focus last. Resuming in a terminal (restore view) does the same. A second press on
+the same folder within 4 s is ignored, so a double tap does not start two sessions. Long press opens the restore view
+filtered to that folder.
 
 ### Restore view
 

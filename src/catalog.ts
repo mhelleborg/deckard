@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -164,9 +164,25 @@ export function launchCommand(dir: string, config: CatalogConfig = {}, platform 
 	return { file: "cmd.exe", args: ["/c", "start", '""', "/D", `"${dir}"`, "cmd", "/k", "claude", ...extra] };
 }
 
+/** True when new sessions open as Windows Terminal tabs (the default on Windows, or a configured wt command). */
+export function launchesInWindowsTerminal(config: CatalogConfig = {}, platform = process.platform, hasWt = wtAvailable()): boolean {
+	const cmd = launchCommand(".", config, platform, hasWt);
+	return !!cmd && /^wt(\.exe)?$/i.test(path.basename(cmd.file));
+}
+
 function wtAvailable(): boolean {
+	return !!wtPath();
+}
+
+/**
+ * Windows Terminal's wt.exe: an app execution alias in WindowsApps. Following the alias fails (EACCES), so
+ * existsSync says it is not there; lstat looks at the alias itself.
+ */
+function wtPath(): string | undefined {
 	const local = process.env.LOCALAPPDATA;
-	return !!local && existsSync(path.join(local, "Microsoft", "WindowsApps", "wt.exe"));
+	if (!local) return undefined;
+	const p = path.join(local, "Microsoft", "WindowsApps", "wt.exe");
+	return lstatSync(p, { throwIfNoEntry: false }) ? p : undefined;
 }
 
 /** Start a new Claude Code session in a project folder. */
@@ -190,7 +206,9 @@ async function launchIn(dir: string, extra: string[], config: CatalogConfig, log
 		// The plugin may itself have been started from a Claude Code session (development).
 		delete env.CLAUDECODE;
 		delete env.CLAUDE_CODE_ENTRYPOINT;
-		const child = spawn(cmd.file, cmd.args, { cwd: dir, env, detached: true, stdio: "ignore", windowsVerbatimArguments: cmd.file === "cmd.exe" });
+		// The alias by its full path: WindowsApps may not be on the PATH Stream Deck gives its plugins.
+		const file = cmd.file === "wt.exe" ? (wtPath() ?? cmd.file) : cmd.file;
+		const child = spawn(file, cmd.args, { cwd: dir, env, detached: true, stdio: "ignore", windowsVerbatimArguments: cmd.file === "cmd.exe" });
 		child.once("error", (e) => {
 			log(`launch failed in ${dir}: ${e.message}`);
 			resolve(false);

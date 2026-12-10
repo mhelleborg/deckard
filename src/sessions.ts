@@ -53,6 +53,8 @@ export type Session = {
 	updatedAt: number;
 	/** Claude Code process, for liveness and window lookup. */
 	agentPid?: number;
+	/** agentPid's process name: "claude" when it is Claude Code itself (only then can the deck end the session). */
+	agentName?: string;
 	/** Top-level window hosting the session (terminal, editor, desktop app). */
 	hwnd?: number;
 	windowTitle?: string;
@@ -422,7 +424,7 @@ export class SessionStore extends EventEmitter<StoreEvents> {
 	}
 
 	/** Attach process/window/desktop details learned outside the hook payload. */
-	update(id: string, patch: Partial<Pick<Session, "agentPid" | "hwnd" | "windowTitle" | "title" | "desktopId">>): void {
+	update(id: string, patch: Partial<Pick<Session, "agentPid" | "agentName" | "hwnd" | "windowTitle" | "title" | "desktopId">>): void {
 		const s = this.#sessions.get(id);
 		if (!s) return;
 		let changed = false;

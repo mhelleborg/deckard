@@ -84,10 +84,13 @@ more sessions than keys, sessions are grouped into project folders (worktrees co
 
 - **Press** a session: opens its prompt if one is waiting, or its new brief, otherwise brings its window to the front.
 - **Hold** a session (about a third of a second): opens its menu with **Brief**, **Focus**, **Diff** and **Context**, plus
-  **Answer** while a prompt is open. The bottom row says what the session is doing right now (including calls that
-  keep failing and calls auto mode blocked), or how its last turn ended: the whole closing message, or the error.
-- **New session** (bottom right): pick a project folder to start `claude` there in a new Windows Terminal tab. The
-  number on a folder is how many sessions already run there. Hold a folder to resume one of its past sessions instead.
+  **Answer** while a prompt is open, and **End** (top right) for terminal sessions: after you confirm, it stops Claude
+  Code and closes its Windows Terminal tab (a tab split into panes stays open). Restore session brings it back. The
+  bottom row says what the session is doing right now (including calls that keep failing and calls auto mode
+  blocked), or how its last turn ended: the whole closing message, or the error.
+- **New session** (bottom right): pick a project folder to start `claude` there in a new Windows Terminal tab, in the
+  window your terminal sessions are in (the one used most recently). The number on a folder is how many sessions
+  already run there. Hold a folder to resume one of its past sessions instead.
 - **Restore session** (next to New session): past sessions that are not running, newest first, across all folders.
   The key after Back filters them by project folder. Press one to resume it (`claude --resume` in a new Windows
   Terminal tab, or the Claude desktop app for sessions it hosts).

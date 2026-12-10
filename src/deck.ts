@@ -32,6 +32,8 @@ export type DeckHost = {
 	refreshHistory(): void;
 	/** Resume a past session in a new terminal. */
 	resume(past: PastSession): Promise<boolean>;
+	/** End a terminal session: stop Claude Code, close its tab, and drop it from the store. */
+	end(session: Session): Promise<boolean>;
 	log(msg: string): void;
 };
 
@@ -124,7 +126,7 @@ export class DeckController {
 				return true;
 			case "back":
 				this.nav =
-					this.nav.view === "prompt" || this.nav.view === "session"
+					this.nav.view === "prompt" || this.nav.view === "session" || this.nav.view === "end"
 						? this.nav.from
 						: this.nav.view === "restoreFolders"
 							? { view: "restore", folder: this.nav.folder, page: 0 }
@@ -231,6 +233,25 @@ export class DeckController {
 				const s = store.get(press.id);
 				if (!s?.prompts[0]) return false;
 				this.openPrompt(s, s.prompts[0].id);
+				return true;
+			}
+			case "end": {
+				const s = store.get(press.id);
+				if (!s) return false;
+				this.nav = { view: "end", sessionId: s.id, from: this.nav.view === "session" ? this.nav : { view: "session", sessionId: s.id, from: { view: "home", page: 0 } } };
+				return true;
+			}
+			case "confirmEnd": {
+				const s = store.get(press.id);
+				if (!s || this.nav.view !== "end") return false;
+				const list = this.nav.from.from;
+				const ok = await this.host.end(s).catch((e) => (this.host.log(`end failed: ${e}`), false));
+				if (!ok) {
+					await sink?.showAlert?.();
+					return false;
+				}
+				await sink?.showOk?.();
+				this.nav = list;
 				return true;
 			}
 			case "permission":

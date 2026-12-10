@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync 
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { encodeProjectDir, isNoise, launchCommand, ProjectCatalog, sortProjects, type KnownProject } from "../src/catalog.js";
+import { encodeProjectDir, isNoise, launchCommand, launchesInWindowsTerminal, ProjectCatalog, sortProjects, type KnownProject } from "../src/catalog.js";
 import { collectDiff, parseBranch, parseDiff, renderDiffPage } from "../src/diff.js";
 import { projectOf } from "../src/project.js";
 import { isStalled, SessionStore, STALL_MS, type AgentEvent } from "../src/sessions.js";
@@ -137,6 +137,13 @@ test("catalog: launch command (Windows Terminal, console fallback, configured)",
 	assert.deepEqual(launchCommand("X:/a", {}, "win32", true, resume)?.args.slice(-3), ["claude", ...resume]);
 	assert.deepEqual(launchCommand("X:/a", {}, "win32", false, resume)?.args.slice(-3), ["claude", ...resume]);
 	assert.deepEqual(launchCommand("/x", { launch: ["kitty", "{dir}", "claude"] }, "linux", false, resume)?.args, ["/x", "claude", ...resume]);
+});
+
+test("catalog: which launches open Windows Terminal tabs (so the deck picks the window first)", () => {
+	assert.equal(launchesInWindowsTerminal({}, "win32", true), true);
+	assert.equal(launchesInWindowsTerminal({}, "win32", false), false);
+	assert.equal(launchesInWindowsTerminal({ launch: ["C:/tools/wt.exe", "-w", "0", "nt", "claude"] }, "win32", false), true);
+	assert.equal(launchesInWindowsTerminal({ launch: ["kitty", "{dir}", "claude"] }, "linux", false), false);
 });
 
 test("history: transcript title (custom, then Claude's, then first prompt), folder, and nothing for empty sessions", async () => {
@@ -388,4 +395,24 @@ test("session menu: Context key at the end of the row; the session key's bar mar
 	for (const want of ["45%", "450k / 1M", "~8 turns left", "polyline"]) assert.ok(svg.includes(want), want);
 	const sessionSvg = decodeURIComponent(renderKey({ kind: "session", session: s.get("a")! }, { blinkOn: true, tick: 0 }));
 	assert.ok(sessionSvg.includes(`x="114" y="8" width="3"`)); // 800k of 1M across 144 px
+});
+
+test("process chain: the agent is the claude process (its name kept, so only it can be ended), else the first non-shell", async () => {
+	const { interpretChain } = await import("../src/winhelper.js");
+	const p = (pid: number, name: string, hwnd = 0) => ({ pid, name, hwnd, title: hwnd ? "Terminal" : "" });
+	assert.deepEqual(interpretChain([p(3, "bash"), p(2, "claude"), p(1, "pwsh"), p(9, "WindowsTerminal", 77)]), { agentPid: 2, agentName: "claude", hwnd: 77, windowTitle: "Terminal" });
+	// An npm install runs as node, which counts as a shell: the agent found is the terminal, never to be ended.
+	assert.equal(interpretChain([p(2, "node"), p(1, "pwsh"), p(9, "WindowsTerminal", 77)]).agentName, "WindowsTerminal");
+});
+
+test("banner text: the corner (status, progress) keeps the top of the last slice to itself, like the heading the first", async () => {
+	const { flowText } = await import("../src/render.js");
+	// Room for lines in a key under a heading or corner band (46 px), at a given size.
+	const under = (size: number) => Math.floor((144 - 46 - 6) / (size + 4));
+	const long = "Add an End key to the session menu so finished sessions can be closed from the deck without the terminal";
+	const plain = flowText(long, 2, true);
+	assert.ok(plain.boxes[1].length > under(plain.size)); // without the corner, text runs up into its band
+	const cornered = flowText(long, 2, true, 30, 0.56, true);
+	assert.ok(cornered.boxes[1].length <= under(cornered.size));
+	assert.equal(cornered.boxes.flat().join(" "), long);
 });

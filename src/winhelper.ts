@@ -39,6 +39,22 @@ export class WinHelper {
 		return { ok: !!r?.ok, tab: !!r?.tab };
 	}
 
+	/** The window owning pid's console; terminal: it is a Windows Terminal window. hwnd 0 when there is none. */
+	async consoleWindow(pid: number): Promise<{ hwnd: number; terminal: boolean }> {
+		const r = await this.#call<{ hwnd: number; terminal: boolean }>({ op: "consoleWindow", pid });
+		return { hwnd: Number(r?.hwnd) || 0, terminal: !!r?.terminal };
+	}
+
+	/**
+	 * End a Claude Code session: close its Windows Terminal tab when it is the tab's only pane, and end the Claude
+	 * Code process and everything below it; a console window of its own closes too once only the shells that started
+	 * Claude Code are left in it. The helper refuses any process not named claude.
+	 */
+	async endSession(pid: number): Promise<{ closed?: "tab" | "window" }> {
+		const r = await this.#call<{ ok: boolean; closed?: "tab" | "window" | null }>({ op: "endSession", pid }, 15_000);
+		return r?.closed ? { closed: r.closed } : {};
+	}
+
 	async alive(pids: number[]): Promise<Set<number>> {
 		if (pids.length === 0) return new Set();
 		const r = await this.#call<number[] | number>({ op: "alive", pids });
@@ -63,7 +79,7 @@ export class WinHelper {
 		this.#proc?.kill();
 	}
 
-	#call<T>(req: Record<string, unknown>): Promise<T> {
+	#call<T>(req: Record<string, unknown>, timeoutMs = TIMEOUT_MS): Promise<T> {
 		if (!this.available) return Promise.reject(new Error("win-helper is Windows only"));
 		const proc = this.#ensure();
 		const id = this.#nextId++;
@@ -71,7 +87,7 @@ export class WinHelper {
 			const timer = setTimeout(() => {
 				this.#pending.delete(id);
 				reject(new Error(`win-helper ${req.op} timed out`));
-			}, TIMEOUT_MS);
+			}, timeoutMs);
 			this.#pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
 			proc.stdin.write(JSON.stringify({ ...req, id }) + "\n");
 		});
@@ -112,11 +128,14 @@ export class WinHelper {
 
 const SHELLS = new Set(["cmd", "bash", "sh", "pwsh", "powershell", "conhost", "node", "openconsole", "wsl", "zsh"]);
 
-/** From a hook's parent chain: the Claude Code process, and the first window above it. */
-export function interpretChain(chain: ProcInfo[]): { agentPid?: number; hwnd?: number; windowTitle?: string } {
+/**
+ * From a hook's parent chain: the Claude Code process (agentName: its process name, "claude" for Claude Code
+ * itself), and the first window above it.
+ */
+export function interpretChain(chain: ProcInfo[]): { agentPid?: number; agentName?: string; hwnd?: number; windowTitle?: string } {
 	const agentIdx = chain.findIndex((p) => p.name.toLowerCase() === "claude");
 	const start = agentIdx >= 0 ? agentIdx : chain.findIndex((p) => !SHELLS.has(p.name.toLowerCase()));
 	const agent = start >= 0 ? chain[start] : undefined;
 	const win = chain.slice(Math.max(0, start)).find((p) => p.hwnd);
-	return { agentPid: agent?.pid, hwnd: win?.hwnd || undefined, windowTitle: win?.title || undefined };
+	return { agentPid: agent?.pid, agentName: agent?.name, hwnd: win?.hwnd || undefined, windowTitle: win?.title || undefined };
 }

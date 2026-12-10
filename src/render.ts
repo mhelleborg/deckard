@@ -68,6 +68,8 @@ export function renderKey(key: KeyModel, frame: Frame): string {
 			return renderNote(key.text);
 		case "screen":
 			return renderScreen();
+		case "end":
+			return renderEnd();
 		case "submit":
 			return renderSubmit(key.enabled, key.label);
 		case "brief":
@@ -374,6 +376,8 @@ const CYCLE = "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5";
 const EXIT = "M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4 M8 7l-5 5 5 5 M3 12h12";
 /** An arrow pointing left: back. */
 const BACK = "M19 12H5 M12 19l-7-7 7-7";
+/** A power symbol: end a session. */
+const POWER = "M12 2v10 M18.36 6.64a9 9 0 1 1-12.73 0";
 /** A folder. */
 const FOLDER = "M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z";
 
@@ -558,6 +562,19 @@ function renderScreen(): string {
 	);
 }
 
+/** The session menu's End key: a power symbol in red, quiet until pressed (the confirmation is the loud one). */
+function renderEnd(): string {
+	const red = TONES.deny.accent;
+	return svg(
+		rect(BASE) +
+			outline(STEEL, 2, false) +
+			glyph(POWER, 72, 54, 64, red, 18).replace("<path", `<path stroke-opacity="0.22"`) +
+			glyph(POWER, 72, 54, 64, "#ffd4d4", 7) +
+			text("end", 72, 116, 22, "#ffd4d4", 700) +
+			label("session", 72, 136, 15, red),
+	);
+}
+
 function renderSubmit(enabled: boolean, label: string): string {
 	const tone = enabled ? TONES.allow : TONES.idle;
 	return svg(
@@ -578,34 +595,38 @@ const bannerCache = new Map<string, { boxes: string[][]; size: number }>();
 function renderBanner(key: Extract<KeyModel, { kind: "banner" }>): string {
 	const tone = TONES[key.tone];
 	const boxes = key.slices * key.rows;
-	const cacheKey = `${key.id}|${key.text}|${key.heading}|${boxes}|${key.mono}`;
+	const cacheKey = `${key.id}|${key.text}|${key.heading}|${!!key.corner}|${boxes}|${key.mono}`;
 	let layout = bannerCache.get(cacheKey);
 	if (!layout) {
-		layout = flowText(key.text, boxes, !!key.heading, key.mono ? 22 : 30, key.mono ? 0.62 : 0.56);
+		layout = flowText(key.text, boxes, !!key.heading, key.mono ? 22 : 30, key.mono ? 0.62 : 0.56, !!key.corner);
 		bannerCache.set(cacheKey, layout);
 		if (bannerCache.size > 200) bannerCache.delete(bannerCache.keys().next().value!);
 	}
 	const lines = layout.boxes[key.slice] ?? [];
 	const first = key.slice === 0 && !!key.heading;
-	const y0 = (first ? HEADING_H : 12) + layout.size;
+	const corner = !!key.corner && key.slice === key.slices - 1;
+	const y0 = (first || corner ? HEADING_H : 12) + layout.size;
 	return svg(
 		rect(tone.bg) +
 			strip(tone.accent, 8) +
 			(first ? text(ellipsis(key.heading!, 13), 10, 34, 18, tone.accent, 700, "start") : "") +
-			(key.corner && key.slice === key.slices - 1 ? text(key.corner, 134, 34, 18, tone.accent, 800, "end") : "") +
+			(corner ? text(key.corner!, 134, 34, 18, tone.accent, 800, "end") : "") +
 			lines.map((l, i) => text(l, 10, y0 + i * (layout!.size + 4), layout!.size, tone.fg, 600, "start", key.mono ? MONO : FONT)).join(""),
 	);
 }
 
 const HEADING_H = 46;
 
-/** Flow words through `boxes` key-sized boxes, picking the largest font size that fits everything. */
-export function flowText(value: string, boxes: number, heading: boolean, maxSize = 30, charWidth = 0.56): { boxes: string[][]; size: number } {
+/**
+ * Flow words through `boxes` key-sized boxes, picking the largest font size that fits everything. The heading
+ * takes the top of the first box, and the corner text the top of the last.
+ */
+export function flowText(value: string, boxes: number, heading: boolean, maxSize = 30, charWidth = 0.56, corner = false): { boxes: string[][]; size: number } {
 	const words = value.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
 	let result: { boxes: string[][]; size: number } | undefined;
 	for (const size of [30, 26, 23, 20, 18, 16, 14].filter((x) => x <= maxSize)) {
 		const perLine = Math.floor((S - 16) / (size * charWidth));
-		const linesIn = (box: number) => Math.floor((S - (box === 0 && heading ? HEADING_H : 12) - 6) / (size + 4));
+		const linesIn = (box: number) => Math.floor((S - ((box === 0 && heading) || (box === boxes - 1 && corner) ? HEADING_H : 12) - 6) / (size + 4));
 		const out: string[][] = Array.from({ length: boxes }, () => []);
 		let box = 0;
 		let cur = "";

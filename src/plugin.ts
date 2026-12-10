@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Inbox } from "./actions/inbox.js";
 import { BriefRunner, pruneBriefs } from "./brief.js";
-import { launchSession, ProjectCatalog, resumeSession } from "./catalog.js";
+import { launchesInWindowsTerminal, launchSession, ProjectCatalog, resumeSession } from "./catalog.js";
 import { SessionSlot } from "./actions/session-slot.js";
 import { DeckManager, PROFILE } from "./deck.js";
 import { DesktopSessions } from "./desktop.js";
@@ -14,6 +14,7 @@ import { pruneDiffs, removeDiffDir, writeDiffPage } from "./diff.js";
 import { DEFAULT_PORT, startServer } from "./server.js";
 import { type Session, SessionStore } from "./sessions.js";
 import { type ContextScanner, updateScanner } from "./transcript.js";
+import { canEnd } from "./view.js";
 import { interpretChain, WinHelper } from "./winhelper.js";
 
 streamDeck.logger.setLevel("info");
@@ -43,10 +44,14 @@ const decks = new DeckManager({
 	},
 	projects: () => catalog.list(),
 	refreshProjects: () => void catalog.refresh().then(() => decks.renderAll()),
-	launch: (project) => launchSession(project, catalog.config, log),
+	launch: async (project) => {
+		await toTerminalWindow();
+		return launchSession(project, catalog.config, log);
+	},
 	history: () => history.list(),
 	refreshHistory: () => void history.refresh().then(() => decks.renderAll()),
 	resume: resumePast,
+	end: endSession,
 });
 
 // A simulated panel, always available in the browser simulator.
@@ -86,11 +91,12 @@ process.on("exit", () => briefs.stopAll());
 /** Learn which process and window a session lives in, and whether the desktop app hosts it. */
 async function enrich(ev: { pid?: number; hook_event_name: string }, s: Session): Promise<void> {
 	const tasks: Promise<void>[] = [];
-	if (!s.agentPid && ev.pid && win.available) {
+	// agentName is newer than agentPid: sessions restored from an older state file learn it on their next event.
+	if ((!s.agentPid || s.agentName === undefined) && ev.pid && win.available) {
 		tasks.push(
 			win.chain(ev.pid).then((chain) => {
 				const info = interpretChain(chain);
-				store.update(s.id, info);
+				store.update(s.id, { ...info, agentName: info.agentName ?? "" });
 			}),
 		);
 	}
@@ -142,7 +148,43 @@ async function resumePast(past: PastSession): Promise<boolean> {
 		log(`resumed ${past.id} in the desktop app`);
 		return true;
 	}
+	await toTerminalWindow();
 	return resumeSession(past, catalog.config, log);
+}
+
+/**
+ * Before a launch opens a Windows Terminal tab: bring up the window of the terminal session used most recently.
+ * `wt -w 0` puts the tab in the most recently used window, so new sessions join the others instead of landing in
+ * whichever window had focus last. All Windows Terminal windows share one process, so the window comes from the
+ * session's console, not from its process chain.
+ */
+async function toTerminalWindow(): Promise<void> {
+	if (!win.available || !launchesInWindowsTerminal(catalog.config)) return;
+	const recent = store
+		.list()
+		.filter((s) => s.agentPid && !s.desktopId)
+		.sort((a, b) => b.updatedAt - a.updatedAt);
+	for (const s of recent.slice(0, 3)) {
+		const w = await win.consoleWindow(s.agentPid!).catch(() => undefined);
+		if (w?.terminal) {
+			await win.focus(w.hwnd).catch(() => false);
+			return;
+		}
+	}
+}
+
+/** End a terminal session from the deck: close its tab (when it has one to itself) and stop Claude Code. */
+async function endSession(s: Session): Promise<boolean> {
+	if (!win.available || !canEnd(s)) return false;
+	try {
+		const r = await win.endSession(s.agentPid!);
+		log(`ended ${s.id}${r.closed ? ` and closed its ${r.closed}` : ""}`);
+		store.remove(s.id);
+		return true;
+	} catch (e) {
+		log(`end failed for ${s.id}: ${e}`);
+		return false;
+	}
 }
 
 /** Remove sessions whose Claude Code process has gone (closed terminal, crashed) without a SessionEnd. */

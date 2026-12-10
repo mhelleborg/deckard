@@ -2,6 +2,8 @@
 #   {"id":1,"op":"chain","pid":123}        -> ancestors of pid: [{pid,name,hwnd,title}]
 #   {"id":2,"op":"focus","hwnd":456}       -> {ok}
 #   {"id":7,"op":"focusTab","pid":123}     -> {ok,tab}  (window, and Windows Terminal tab, of pid's console)
+#   {"id":8,"op":"consoleWindow","pid":1}  -> {hwnd,terminal}  (window owning pid's console; terminal: Windows Terminal)
+#   {"id":9,"op":"endSession","pid":123}   -> {ok,closed}  (claude processes only: end it, close its tab or console window)
 #   {"id":3,"op":"alive","pids":[1,2]}     -> [pids still running]
 #   {"id":4,"op":"open","url":"claude://"} -> {ok}   (claude:// URLs only)
 #   {"id":5,"op":"openFile","path":"..."} -> {ok}    (.html files in ~/.deckard/briefs or %TEMP%/deckard-diffs only)
@@ -135,6 +137,57 @@ public static class DeckardWin {
         marker = null; savedTitle = null;
         FreeConsole();
     }
+
+    // The window that owns pid's console (see BeginMark), without touching its title.
+    public static IntPtr ConsoleOwner(int pid) {
+        FreeConsole();
+        if (!AttachConsole(pid)) return IntPtr.Zero;
+        SetConsoleCtrlHandler(IntPtr.Zero, true);
+        IntPtr owner = GetWindow(GetConsoleWindow(), 4);
+        FreeConsole();
+        return owner;
+    }
+
+    // pid and every process below it, root first. Collected before anything is killed: once a parent is gone its
+    // children can no longer be traced to it.
+    public static List<int> Tree(int root) {
+        Dictionary<int, List<int>> kids = new Dictionary<int, List<int>>();
+        foreach (Process p in Process.GetProcesses()) {
+            int parent = Parent(p.Id);
+            if (parent == 0) continue;
+            if (!kids.ContainsKey(parent)) kids[parent] = new List<int>();
+            kids[parent].Add(p.Id);
+        }
+        List<int> all = new List<int> { root };
+        for (int i = 0; i < all.Count; i++) if (kids.ContainsKey(all[i])) all.AddRange(kids[all[i]]);
+        return all;
+    }
+
+    public static void KillTree(int root) {
+        foreach (int pid in Tree(root)) {
+            try { Process.GetProcessById(pid).Kill(); } catch { }
+        }
+    }
+
+    [DllImport("kernel32.dll")] static extern uint GetConsoleProcessList(uint[] list, uint count);
+
+    // Processes attached to pid's console, this helper left out. Empty when pid has no console.
+    public static List<int> ConsoleProcesses(int pid) {
+        List<int> found = new List<int>();
+        FreeConsole();
+        if (!AttachConsole(pid)) return found;
+        SetConsoleCtrlHandler(IntPtr.Zero, true);
+        uint[] list = new uint[256];
+        uint n = GetConsoleProcessList(list, (uint)list.Length);
+        int me = Process.GetCurrentProcess().Id;
+        for (int i = 0; i < n && i < list.Length; i++) if ((int)list[i] != me) found.Add((int)list[i]);
+        FreeConsole();
+        return found;
+    }
+
+    public static bool WaitExit(int pid, int ms) {
+        try { return Process.GetProcessById(pid).WaitForExit(ms); } catch { return true; }
+    }
 }
 '@
 
@@ -150,23 +203,99 @@ function Focus-Tab([int]$procId) {
     try {
         if ([DeckardWin]::ClassOf($owner) -ne 'CASCADIA_HOSTING_WINDOW_CLASS') { return @{ ok = [DeckardWin]::Focus($owner); tab = $false } }
         if (-not $script:uiaLoaded) { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $script:uiaLoaded = $true }
-        $A = [Windows.Automation.AutomationElement]
-        $cond = New-Object Windows.Automation.AndCondition(
-            (New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)),
-            (New-Object Windows.Automation.PropertyCondition($A::NameProperty, $mark)))
-        $win = $A::FromHandle($owner)
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        while ($sw.ElapsedMilliseconds -lt 1200) {
-            $tab = $win.FindFirst([Windows.Automation.TreeScope]::Descendants, $cond)
-            if ($tab) { break }
-            Start-Sleep -Milliseconds 40
-            [DeckardWin]::Remark()
-        }
+        $tab = Find-MarkedTab ([Windows.Automation.AutomationElement]::FromHandle($owner)) $mark
     } finally {
         [DeckardWin]::EndMark()
     }
     if ($tab) { $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }
     return @{ ok = [DeckardWin]::Focus($owner); tab = [bool]$tab }
+}
+
+function Find-MarkedTab($win, [string]$mark) {
+    $A = [Windows.Automation.AutomationElement]
+    $cond = New-Object Windows.Automation.AndCondition(
+        (New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)),
+        (New-Object Windows.Automation.PropertyCondition($A::NameProperty, $mark)))
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt 1200) {
+        $tab = $win.FindFirst([Windows.Automation.TreeScope]::Descendants, $cond)
+        if ($tab) { return $tab }
+        Start-Sleep -Milliseconds 40
+        [DeckardWin]::Remark()
+    }
+    return $null
+}
+
+# End a Claude Code session: in Windows Terminal, close its tab when the session is the tab's only pane (as the
+# tab's close button would: the processes in it get the close signal); in every case make sure the Claude Code
+# process and everything below it are gone. Only ever ends a process named claude.
+# {ok, closed: 'tab' | 'window' (a console window of its own) | $null}
+function End-Session([int]$procId) {
+    if ([DeckardWin]::Name($procId) -ne 'claude') { throw 'not a Claude Code process' }
+    $mark = 'deckard-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+    $owner = [DeckardWin]::BeginMark($procId, $mark)
+    $tab = $null; $panes = 0
+    try {
+        if ($owner -ne [IntPtr]::Zero -and [DeckardWin]::ClassOf($owner) -eq 'CASCADIA_HOSTING_WINDOW_CLASS') {
+            if (-not $script:uiaLoaded) { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $script:uiaLoaded = $true }
+            $A = [Windows.Automation.AutomationElement]
+            $win = $A::FromHandle($owner)
+            $tab = Find-MarkedTab $win $mark
+            if ($tab) {
+                # Only the selected tab's panes (TermControl) are in the tree, and their names keep their first
+                # title, so they cannot be matched to the marker. Select the tab and count once the panes shown are
+                # not the ones shown before: other panes, or the same ones when it was already selected.
+                # Unconfirmed: panes stays 0 and the tab is left open.
+                $paneCond = New-Object Windows.Automation.PropertyCondition($A::ClassNameProperty, 'TermControl')
+                $ids = { param($els) (@($els | ForEach-Object { $_.GetRuntimeId() -join '.' }) | Sort-Object) -join ',' }
+                $sel = $tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+                if ($sel.Current.IsSelected) {
+                    $panes = $win.FindAll([Windows.Automation.TreeScope]::Descendants, $paneCond).Count
+                } else {
+                    $before = & $ids $win.FindAll([Windows.Automation.TreeScope]::Descendants, $paneCond)
+                    $sel.Select()
+                    $sw = [Diagnostics.Stopwatch]::StartNew()
+                    while ($sw.ElapsedMilliseconds -lt 1000) {
+                        Start-Sleep -Milliseconds 40
+                        $all = $win.FindAll([Windows.Automation.TreeScope]::Descendants, $paneCond)
+                        if ($all.Count -gt 0 -and (& $ids $all) -ne $before) {
+                            # Let the switch settle: the count must hold on a second look.
+                            Start-Sleep -Milliseconds 80
+                            $again = $win.FindAll([Windows.Automation.TreeScope]::Descendants, $paneCond)
+                            if ((& $ids $again) -eq (& $ids $all)) { $panes = $all.Count; break }
+                        }
+                    }
+                }
+            }
+        }
+    } finally {
+        # Detach before closing: a process still attached to the console would get its close signal too.
+        [DeckardWin]::EndMark()
+    }
+    $closed = $null
+    if ($tab -and $panes -eq 1) {
+        $btn = $tab.FindFirst([Windows.Automation.TreeScope]::Children,
+            (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, 'CloseButton')))
+        if ($btn) { $btn.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); $closed = 'tab' }
+    }
+    if ($closed -and [DeckardWin]::WaitExit($procId, 3000)) { return @{ ok = $true; closed = $closed } }
+    # A console window of its own (no terminal or editor owns it): once Claude Code is gone, the shells that
+    # started it are all that would keep the window open. Anything else in that console keeps it, and so does
+    # being in a terminal or editor: those are never closed.
+    $leftover = @()
+    if ($owner -eq [IntPtr]::Zero) {
+        $ancestors = @{}
+        $p = [DeckardWin]::Parent($procId)
+        for ($i = 0; $i -lt 8 -and $p -gt 4; $i++) { $ancestors[$p] = [DeckardWin]::Name($p); $p = [DeckardWin]::Parent($p) }
+        $tree = [DeckardWin]::Tree($procId)
+        $others = @([DeckardWin]::ConsoleProcesses($procId) | Where-Object { $tree -notcontains $_ })
+        $shells = @('cmd', 'pwsh', 'powershell', 'bash', 'sh', 'zsh', 'wsl')
+        if ($others.Count -gt 0 -and @($others | Where-Object { -not ($ancestors.ContainsKey($_) -and $shells -contains $ancestors[$_]) }).Count -eq 0) { $leftover = $others }
+    }
+    [DeckardWin]::KillTree($procId)
+    # The shells alone, not their trees: a program started from one (start notepad) is not part of the session.
+    foreach ($shell in $leftover) { Stop-Process -Id $shell -Force -ErrorAction SilentlyContinue }
+    return @{ ok = $true; closed = $(if ($closed) { $closed } elseif ($leftover.Count) { 'window' } else { $null }) }
 }
 
 function Get-Chain([int]$procId) {
@@ -191,6 +320,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             'chain' { Get-Chain ([int]$req.pid) }
             'focus' { @{ ok = [DeckardWin]::Focus([IntPtr][long]$req.hwnd) } }
             'focusTab' { Focus-Tab ([int]$req.pid) }
+            'consoleWindow' {
+                $owner = [DeckardWin]::ConsoleOwner([int]$req.pid)
+                @{ hwnd = $owner.ToInt64(); terminal = ($owner -ne [IntPtr]::Zero -and [DeckardWin]::ClassOf($owner) -eq 'CASCADIA_HOSTING_WINDOW_CLASS') }
+            }
+            'endSession' { End-Session ([int]$req.pid) }
             'alive' { , @($req.pids | Where-Object { [DeckardWin]::Name([int]$_) }) }
             'open' {
                 if (-not ([string]$req.url).StartsWith('claude://')) { throw 'only claude:// URLs' }
